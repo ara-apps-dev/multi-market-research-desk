@@ -1,0 +1,25 @@
+{
+  "schema": "mt5-demo-risk-profile-v1",
+  "purpose": "Prospective validation and future MT5 DEMO sizing only",
+  "account_mode_required": "DEMO",
+  "account_server_expected": "FBS-Demo",
+  "account_login_expected": 0,
+  "account_currency": "USD",
+  "reference_equity_usd": 10.0,
+  "risk_per_trade_pct": 10.0,
+  "daily_loss_limit_pct": 50.0,
+  "daily_loss_limit_usd": 5.0,
+  "commission_per_lot_round_trip": 0.0,
+  "commission_verified": false,
+  "commission_verification_source": "",
+  "round_trip_slippage_spreads_assumed": 1.0,
+  "round_trip_slippage_assumption_note": "One current spread; Market execution does not enforce deviation points, so actual slippage can exceed this assumption.",
+  "max_drawdown_pct": 10.0,
+  "max_concurrent_positions": 1,
+  "allowed_symbols": [
+    "BTCUSD",
+    "XAUUSD"
+  ],
+  "order_submission_enabled": false,
+  "pilot_enabled": false
+}

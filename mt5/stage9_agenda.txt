@@ -1,0 +1,5 @@
+1798657200|USD|FOMC minutes
+1799415000|USD|US employment
+1799847000|USD|US CPI
+1801238400|BTC|CME monthly futures expiry
+1803657600|BTC|CME monthly futures expiry

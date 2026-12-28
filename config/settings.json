@@ -1,0 +1,87 @@
+{
+  "market": {
+    "exchange_id": "binance",
+    "fallback_exchange_ids": ["kraken"],
+    "symbol": "BTC/USDT",
+    "timeframe": "1h",
+    "fetch_limit": 1000,
+    "history_days": 180,
+    "max_retries": 3,
+    "request_timeout_ms": 30000
+  },
+  "strategy": {
+    "ema_fast": 20,
+    "ema_slow": 50,
+    "adx_window": 14,
+    "adx_min": 20.0,
+    "donchian_window": 20,
+    "atr_window": 14,
+    "rsi_window": 14,
+    "rsi_max": 75.0,
+    "volume_window": 20,
+    "volume_mult": 1.0,
+    "exit_on_ema_cross": true
+  },
+  "backtest": {
+    "initial_cash": 10.0,
+    "fee_pct": 0.001,
+    "slippage_pct": 0.0005,
+    "stop_loss_atr": 2.0,
+    "take_profit_atr": 4.0,
+    "max_holding_bars": 240
+  },
+  "risk": {
+    "max_risk_per_trade_pct": 0.01,
+    "max_position_pct": 0.95,
+    "daily_loss_limit_pct": 0.03,
+    "max_drawdown_pct": 0.10,
+    "max_consecutive_losses": 4,
+    "min_equity_usdt": 5.0,
+    "min_notional_usdt": 5.0,
+    "monitor_unrealized_pnl": true
+  },
+  "paper": {
+    "state_file": "data/paper_state.json",
+    "poll_seconds": 3600,
+    "warmup_bars": 200,
+    "lock_file": "data/paper_state.lock",
+    "lock_timeout_seconds": 0.0
+  },
+  "ml": {
+    "enabled": false,
+    "label_horizon": 12,
+    "min_label_return": 0.002,
+    "train_ratio": 0.6,
+    "valid_ratio": 0.2,
+    "num_leaves": 15,
+    "learning_rate": 0.03,
+    "n_estimators": 300,
+    "min_child_samples": 50,
+    "probability_threshold": 0.55,
+    "min_train_rows": 500,
+    "model_file": "data/models/lightgbm_filter.txt"
+  },
+  "runtime": {
+    "log_level": "INFO",
+    "live_trading_enabled": false,
+    "live_confirm_env": "BTC_TRADER_LIVE_CONFIRM"
+  },
+  "walk_forward": {
+    "train_ratio": 0.6,
+    "valid_ratio": 0.2,
+    "n_folds": 3,
+    "mode": "expanding",
+    "purge_bars": 0,
+    "embargo_bars": 0,
+    "min_trades_warning": 10
+  },
+  "robustness": {
+    "fee_multipliers": [0.5, 1.0, 2.0],
+    "slippage_multipliers": [0.5, 1.0, 2.0],
+    "parameter_deltas": [-0.1, 0.0, 0.1],
+    "regime_windows": 6,
+    "regime_bull_pct": 2.0,
+    "regime_bear_pct": -2.0,
+    "min_trades_warning": 10
+  }
+}

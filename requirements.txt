@@ -1,0 +1,10 @@
+# Dependency inti (ringan, tanpa LLM / framework berat)
+# Diuji pada Python 3.14.4 (Apple Silicon), virtualenv di .venv
+ccxt>=4.4,<5
+certifi>=2023.5.7
+pandas>=2.2
+numpy>=2.0
+ta>=0.11
+lightgbm>=4.3
+scikit-learn>=1.4
+scipy>=1.13

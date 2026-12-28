@@ -1,0 +1,487 @@
+"""Loopback-only dashboard using the same research path as the local CLI."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+from threading import Event, Lock, Thread
+import sqlite3
+import time
+
+from analysis.fresh_market import FreshMarket, MarketDataUnavailable, SOURCE
+from analysis.local_qwen import LocalOllama, REASONS, render_answer
+from analysis.stage8 import analyze_context, build_diagnostic
+from dashboard.mt5_bridge import SnapshotPublisher
+from dashboard.mt5_account_profile import read_broker_profiles
+from dashboard.demo_pilot_status import read_demo_pilot_status
+from dashboard.idle_director import DESTINATIONS, ROLES, choose_break
+from dashboard.multi_source import build_comparison
+from dashboard.m1_scanner import scan_m1
+from dashboard.source_archive import append_observation
+from dashboard.validation_progress import read_progress
+from dashboard.tailnet_access import PrivateAccess, allowed_origin
+from dashboard.xau_research import build_xau_analysis
+from research.mt5_broker_feed_observer import DEFAULT_DB as BROKER_ARCHIVE_DB, report as broker_archive_report
+
+ROOT = Path(__file__).resolve().parent
+STATIC = {
+    "/": ("index.html", "text/html"),
+    "/app.css": ("app.css", "text/css"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/logo.png": ("assets/multi_market_research_desk_mark.png", "image/png"),
+    "/analyst-sprites.png": ("assets/analyst_sprite_sheet.png", "image/png"),
+    "/analyst-activities.png": ("assets/analyst_activity_sprite_sheet.png", "image/png"),
+    "/office-break-props.png": ("assets/office_break_props.png", "image/png"),
+    "/office-dispenser.png": ("assets/office_dispenser.png", "image/png"),
+    "/office-snack.png": ("assets/office_snack_prop.png", "image/png"),
+    "/office-interior.webp": ("assets/office_interior.webp", "image/webp"),
+    "/office-poses.png": ("assets/office_directional_poses.png", "image/png"),
+    "/office-snacks.png": ("assets/office_snack_sprite_sheet.png", "image/png"),
+}
+DEFAULT_SYMBOL = "BTC/USD"
+MAX_BODY = 8192
+
+
+class Workspace:
+    def __init__(self, market, model, symbol=DEFAULT_SYMBOL, publisher=None,
+                 mt5_files=None, xau_publisher=None):
+        self.market = market
+        self.model = model
+        self.symbol = symbol
+        self.publisher = publisher
+        self.mt5_files = mt5_files
+        self.xau_publisher = xau_publisher
+        self._validation_lock = Lock()
+        self._validation_report = None
+        self._validation_at = 0.0
+        self._cached_analysis = None
+        self._market_lock = Lock()
+        self._question_lock = Lock()
+        self._activity_lock = Lock()
+        self._active = set()
+        self._recent = []
+        self._cached_context = None
+        self._snapshot = None
+        self._source_lock = Lock()
+        self._source_comparison = None
+        self._source_comparison_at = 0.0
+        self._xau_lock = Lock()
+        self._xau_analysis = None
+        self._xau_payload = None
+        self._xau_analysis_at = 0.0
+        self._source_archive = ROOT.parent / "data" / "research" / "multi_source_observations.sqlite"
+        self._idle_model = LocalOllama(model.model, port=model.port, timeout=6)
+        self._idle_plan_lock = Lock()
+        self._idle_plan_refreshing = False
+        self._idle_plan_at = 0.0
+        self._idle_sequence = 0
+        self._idle_recent = []
+        self._idle_plan = {
+            "sequence": 0, "role": None, "destination": None,
+            "source": "loading", "created_at_utc": None,
+        }
+
+    @contextmanager
+    def _working(self, role):
+        with self._activity_lock:
+            self._active.add(role)
+        outcome = "complete"
+        try:
+            yield
+        except Exception:
+            outcome = "error"
+            raise
+        finally:
+            with self._activity_lock:
+                self._active.remove(role)
+                self._recent.append({
+                    "role": role, "outcome": outcome,
+                    "at": datetime.now(timezone.utc).isoformat(),
+                })
+                self._recent = self._recent[-12:]
+
+    def activity(self):
+        with self._activity_lock:
+            return {"active": sorted(self._active), "recent": list(reversed(self._recent))}
+
+    def snapshot(self):
+        with self._market_lock:
+            # Call context even when there's a cached analysis: it validates
+            # freshness or raises, preventing silent fallback on network errors.
+            try:
+                with self._working("data"):
+                    context = self.market.context(self.symbol)
+            except MarketDataUnavailable:
+                if self.publisher:
+                    self.publisher.fail("Feed publik belum menghasilkan candle terbaru.")
+                raise
+            if context is not self._cached_context:
+                with self._working("zone"):
+                    analysis = analyze_context(context)
+                with self._working("entry"):
+                    diagnostic = build_diagnostic(analysis)
+                review = diagnostic["entry_review"]
+                m1_scan = scan_m1(context.frames["1m"])
+                self._snapshot = {
+                    "source": SOURCE,
+                    "asof_utc": context.asof_utc,
+                    "symbol": context.symbol,
+                    "closed_price": context.last_close("1m"),
+                    "timeframes": diagnostic["timeframes"],
+                    "closes": context.frames["1m"][["timestamp", "close"]]
+                    .tail(90).values.tolist(),
+                    "review": review,
+                    "reason_labels": [
+                        REASONS.get(code, code) for code in review["reason_codes"]
+                    ],
+                    "m1_scan": m1_scan,
+                    "order_execution": "OFF",
+                }
+                self._cached_context = context
+                self._cached_analysis = analysis
+            if self.publisher:
+                try:
+                    self.publisher.publish(self._cached_analysis, {
+                        "M1 Microstructure": self._snapshot["m1_scan"]["summary"],
+                        "M1 Signs / 60": str(self._snapshot["m1_scan"].get("events_60", 0)),
+                    })
+                except (OSError, ValueError) as exc:
+                    self.publisher.fail(str(exc))
+            return self._snapshot
+
+    def bridge_status(self):
+        if self.publisher is None:
+            return {"state": "OFF", "asof_utc": None, "error": None}
+        return self.publisher.status()
+
+    def broker_profiles(self):
+        if self.mt5_files is None:
+            return {"state": "BLOCKED", "final_broker_validation_passed": False,
+                    "orders_enabled": False, "profiles": [],
+                    "reasons": ["Folder MQL5/Files belum dikonfigurasi."]}
+        return read_broker_profiles(self.mt5_files)
+
+    def demo_pilot_status(self):
+        return read_demo_pilot_status(self.mt5_files)
+
+    def broker_cohort(self):
+        if not BROKER_ARCHIVE_DB.is_file():
+            return {"schema": "mt5-broker-feed-archive-v1", "state": "WAITING",
+                    "scope": "raw prospective broker data only", "strategy_gate_passed": False,
+                    "demo_orders": "OFF", "real_orders": "OFF", "symbols": {}}
+        uri = BROKER_ARCHIVE_DB.resolve().as_uri() + "?mode=ro"
+        with sqlite3.connect(uri, uri=True, timeout=3) as conn:
+            conn.execute("BEGIN")
+            return broker_archive_report(conn)
+
+    def validation(self):
+        with self._validation_lock:
+            now = time.monotonic()
+            if self._validation_report is None or now - self._validation_at >= 20:
+                self._validation_report = read_progress()
+                self._validation_at = now
+            return self._validation_report
+
+    def source_comparison(self):
+        if self.mt5_files is None:
+            raise RuntimeError("Folder feed MT5 belum dikonfigurasi.")
+        with self._source_lock:
+            now = time.monotonic()
+            if self._source_comparison is None or now - self._source_comparison_at >= 60:
+                with self._market_lock:
+                    public_btc = self.market.context("BTC/USD")
+                self._source_comparison = build_comparison(self.mt5_files, public_btc)
+                append_observation(self._source_archive, self._source_comparison)
+                self._source_comparison_at = now
+            return self._source_comparison
+
+    def xau_analysis(self):
+        if self.mt5_files is None:
+            raise RuntimeError("Folder feed MT5 XAUUSD belum dikonfigurasi.")
+        with self._xau_lock:
+            now = time.monotonic()
+            if self._xau_payload is None or now - self._xau_analysis_at >= 20:
+                analysis, payload = build_xau_analysis(self.mt5_files)
+                self._xau_analysis = analysis
+                self._xau_payload = payload
+                self._xau_analysis_at = now
+            if self.xau_publisher:
+                try:
+                    self.xau_publisher.publish(self._xau_analysis, {
+                        "M1 Microstructure": self._xau_payload["m1_scan"]["summary"],
+                        "M1 Signs / 60": str(self._xau_payload["m1_scan"].get("events_60", 0)),
+                    })
+                except (OSError, ValueError) as exc:
+                    self.xau_publisher.fail(str(exc))
+            return dict(self._xau_payload)
+
+    def idle_plan(self):
+        with self._idle_plan_lock:
+            if (time.monotonic() - self._idle_plan_at >= 30
+                    and not self._idle_plan_refreshing):
+                self._idle_plan_refreshing = True
+                Thread(target=self._refresh_idle_plan, daemon=True).start()
+            return dict(self._idle_plan)
+
+    def _refresh_idle_plan(self):
+        try:
+            active = set(self.activity()["active"])
+            available = [role for role in ROLES if role not in active]
+            choice = None
+            source = "Qwen Lokal"
+            try:
+                choice = choose_break(self._idle_model, available, self._idle_recent)
+            except Exception:
+                source = "Rotasi siaga"
+            if choice is None and available:
+                recent_counts = {role: sum(item["role"] == role for item in self._idle_recent[-6:])
+                                 for role in available}
+                least_served = min(recent_counts.values())
+                fair_roles = [role for role in available if recent_counts[role] == least_served]
+                destination = DESTINATIONS[self._idle_sequence % len(DESTINATIONS)]
+                role = fair_roles[self._idle_sequence % len(fair_roles)]
+                choice = {"role": role, "destination": destination}
+            with self._idle_plan_lock:
+                if choice:
+                    self._idle_sequence += 1
+                    self._idle_plan = {
+                        "sequence": self._idle_sequence,
+                        **choice,
+                        "source": source,
+                        "created_at_utc": datetime.now(timezone.utc).isoformat(),
+                    }
+                    self._idle_recent.append(choice)
+                    self._idle_recent = self._idle_recent[-6:]
+        finally:
+            with self._idle_plan_lock:
+                self._idle_plan_at = time.monotonic()
+                self._idle_plan_refreshing = False
+
+    def runtime(self):
+        busy = "qwen" in self.activity()["active"]
+        health = LocalOllama(self.model.model, port=self.model.port, timeout=2)
+        state = {
+            "model": self.model.model, "ollama": "OFFLINE", "model_installed": False,
+            "model_loaded": False, "answering": busy, "ollama_version": None,
+        }
+        try:
+            state["ollama_version"] = health._request("/api/version").get("version")
+            state["ollama"] = "ONLINE"
+            installed = health._request("/api/tags").get("models", [])
+            running = health._request("/api/ps").get("models", [])
+            state["model_installed"] = any(
+                item.get("name") == health.model and item.get("size", 0) > 0
+                and not item.get("remote_model") and not item.get("remote_host")
+                for item in installed
+            )
+            state["model_loaded"] = any(item.get("name") == health.model for item in running)
+        except (RuntimeError, TypeError, AttributeError):
+            if state["ollama"] == "ONLINE":
+                state["ollama"] = "DEGRADED"
+        return state
+
+    def answer(self, question, symbol=DEFAULT_SYMBOL):
+        if not self._question_lock.acquire(blocking=False):
+            raise WorkspaceBusy("Qwen sedang menjawab pertanyaan lain.")
+        try:
+            if symbol == "XAU/USD":
+                snapshot = self.xau_analysis()
+            elif symbol == DEFAULT_SYMBOL:
+                snapshot = self.snapshot()
+            else:
+                raise ValueError("Pilih BTC/USD atau XAU/USD.")
+            review = snapshot["review"]
+            with self._working("qwen"):
+                topics = self.model.select_topics(question, review, has_plan=False)
+            answer = render_answer(review, topics)
+            m1_scan = snapshot.get("m1_scan")
+            if m1_scan:
+                count = m1_scan.get("events_60", 0)
+                answer += ("\nObservasi M1 tertutup: " + m1_scan["summary"]
+                           + f" Tanda mikro pada 60 candle: {count}."
+                           + " Ini bukan entry; konfirmasi timeframe lebih tinggi dan biaya tetap perlu ditinjau.")
+            return {
+                "answer": answer,
+                "asof_utc": snapshot["asof_utc"],
+                "snapshot": snapshot,
+                "order_execution": "OFF",
+            }
+        finally:
+            self._question_lock.release()
+
+
+class WorkspaceBusy(Exception):
+    pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MultiMarketDesk"
+
+    def log_request(self, code="-", size="-"):
+        if self.path != "/api/activity" or code != 200:
+            super().log_request(code, size)
+
+    def _json(self, status, value):
+        return self._send(status, "application/json", json.dumps(value, allow_nan=False).encode())
+
+    def _send(self, status, media, data):
+        self.send_response(status)
+        self.send_header("Content-Type", f"{media}; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+                         "connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _trusted_origin(self):
+        return allowed_origin(self, f"127.0.0.1:{self.server.server_port}", PrivateAccess.load())
+
+    def _market_error(self, exc):
+        return self._json(503, {
+            "error": str(exc), "decision": "SKIP", "order_execution": "OFF",
+        })
+
+    def do_GET(self):
+        if not self._trusted_origin():
+            return self._json(403, {"error": "Alamat atau identitas dashboard tidak diizinkan."})
+        if self.path in STATIC:
+            filename, media = STATIC[self.path]
+            return self._send(200, media, (ROOT / filename).read_bytes())
+        if self.path == "/api/activity":
+            return self._json(200, self.server.workspace.activity())
+        if self.path == "/api/runtime":
+            return self._json(200, self.server.workspace.runtime())
+        if self.path == "/api/mt5":
+            return self._json(200, self.server.workspace.bridge_status())
+        if self.path == "/api/broker-profile":
+            return self._json(200, self.server.workspace.broker_profiles())
+        if self.path == "/api/demo-pilot":
+            try:
+                return self._json(200, self.server.workspace.demo_pilot_status())
+            except (RuntimeError, ValueError, OSError, KeyError, TypeError) as exc:
+                return self._json(503, {"state": "BLOCKED", "error": str(exc),
+                                        "blockers": ["Status pilot DEMO tidak tersedia."],
+                                        "orders_enabled": False})
+        if self.path == "/api/broker-cohort":
+            try:
+                return self._json(200, self.server.workspace.broker_cohort())
+            except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
+                return self._json(503, {"state": "ERROR", "error": str(exc),
+                                        "strategy_gate_passed": False, "demo_orders": "OFF",
+                                        "real_orders": "OFF"})
+        if self.path == "/api/validation":
+            try:
+                return self._json(200, self.server.workspace.validation())
+            except (RuntimeError, ValueError, OSError, sqlite3.Error) as exc:
+                return self._json(503, {"error": str(exc), "demo_orders": "OFF", "real_orders": "OFF"})
+        if self.path == "/api/sources":
+            try:
+                return self._json(200, self.server.workspace.source_comparison())
+            except (RuntimeError, ValueError, OSError, KeyError, TypeError) as exc:
+                return self._json(503, {"error": str(exc), "scope": "read-only source comparison"})
+        if self.path == "/api/xau-analysis":
+            try:
+                return self._json(200, self.server.workspace.xau_analysis())
+            except (RuntimeError, ValueError, OSError, KeyError, TypeError) as exc:
+                return self._json(503, {"error": str(exc), "symbol": "XAU/USD",
+                                        "order_execution": "OFF"})
+        if self.path == "/api/idle-plan":
+            return self._json(200, self.server.workspace.idle_plan())
+        if self.path == "/api/snapshot":
+            try:
+                return self._json(200, self.server.workspace.snapshot())
+            except MarketDataUnavailable as exc:
+                return self._market_error(exc)
+        return self._json(404, {"error": "Halaman tidak ditemukan."})
+
+    def do_POST(self):
+        origin = self._trusted_origin()
+        if not origin or self.headers.get_all("Origin") != [origin]:
+            return self._json(403, {"error": "Request tanya harus berasal dari dashboard lokal."})
+        if self.path != "/api/ask":
+            return self._json(404, {"error": "Halaman tidak ditemukan."})
+        if self.headers.get_content_type() != "application/json":
+            return self._json(415, {"error": "Gunakan JSON."})
+        length = self.headers.get("Content-Length", "")
+        if not length.isascii() or not length.isdecimal() or len(length) > 5:
+            return self._json(400, {"error": "Ukuran request tidak valid."})
+        if not 1 <= int(length) <= MAX_BODY:
+            return self._json(413, {"error": "Pertanyaan terlalu panjang."})
+        self.connection.settimeout(5)
+        try:
+            payload = json.loads(self.rfile.read(int(length)))
+            question = payload.get("question") if isinstance(payload, dict) else None
+            symbol = payload.get("symbol", DEFAULT_SYMBOL) if isinstance(payload, dict) else DEFAULT_SYMBOL
+        except (ValueError, TimeoutError):
+            return self._json(400, {"error": "Pertanyaan JSON tidak valid."})
+        if not isinstance(question, str) or not 1 <= len(question.strip()) <= 1000:
+            return self._json(400, {"error": "Pertanyaan harus berisi 1–1000 karakter."})
+        if symbol not in (DEFAULT_SYMBOL, "XAU/USD"):
+            return self._json(400, {"error": "Pilih BTC/USD atau XAU/USD."})
+        try:
+            return self._json(200, self.server.workspace.answer(question.strip(), symbol))
+        except WorkspaceBusy as exc:
+            return self._json(409, {"error": str(exc)})
+        except MarketDataUnavailable as exc:
+            return self._market_error(exc)
+        except RuntimeError as exc:
+            return self._json(503, {"error": str(exc), "order_execution": "OFF"})
+
+
+def make_server(workspace, port):
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.workspace = workspace
+    return server
+
+
+def publish_loop(workspace, stop):
+    """Refresh the bridge even when no tab is open."""
+    while not stop.is_set():
+        try:
+            workspace.snapshot()
+        except MarketDataUnavailable:
+            pass  # Snapshot cache and bridge status expose the failure.
+        try:
+            workspace.source_comparison()
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+            pass  # The read-only endpoint exposes source-feed failures when requested.
+        try:
+            workspace.xau_analysis()
+        except (RuntimeError, ValueError, OSError, KeyError, TypeError):
+            pass  # XAU bridge/read-only dashboard expose the current feed status.
+        stop.wait(max(1, 60 - (time.time() - 9) % 60))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--model", default="qwen3:4b")
+    parser.add_argument("--ollama-port", type=int, default=11434)
+    parser.add_argument("--mt5-files", type=Path, help="Folder MQL5/Files untuk snapshot terbaru.")
+    args = parser.parse_args()
+    publisher = SnapshotPublisher(args.mt5_files) if args.mt5_files else None
+    xau_publisher = (SnapshotPublisher(args.mt5_files, "stage8_xau_snapshot.txt")
+                     if args.mt5_files else None)
+    workspace = Workspace(FreshMarket(), LocalOllama(args.model, port=args.ollama_port),
+                          publisher=publisher, mt5_files=args.mt5_files,
+                          xau_publisher=xau_publisher)
+    stop = Event()
+    with make_server(workspace, args.port) as server:
+        print(f"Multi-Market Desk: http://127.0.0.1:{server.server_port}/", flush=True)
+        if publisher:
+            Thread(target=publish_loop, args=(workspace, stop), daemon=True).start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            stop.set()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f6f5f0">
+  <title>Multi-Market Desk</title>
+  <link rel="icon" type="image/png" href="/logo.png">
+  <link rel="apple-touch-icon" href="/logo.png">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="brand" href="/" aria-label="Multi-Market Research Desk"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" fill="#fff" stroke="#17324f" stroke-width="3"/><path d="M14 14v20m-4-14h8v8h-8z" fill="#13a58a" stroke="#087f6d" stroke-width="1.5" stroke-linejoin="round"/><path d="M33 9v30m-5-21h10v13H28z" fill="#e1a83d" stroke="#a56b10" stroke-width="1.5" stroke-linejoin="round"/><path d="M10 24h28" stroke="#17324f" stroke-width="2.5" stroke-linecap="round"/></svg><span>Multi-Market<span class="brand-sub"> / Desk</span></span></a>
+      <div class="top-actions">
+        <span class="lock" role="status" aria-label="Order otomatis nonaktif; indikator status, bukan tombol" title="Indikator status saja. Dashboard riset tidak menyediakan kontrol untuk mengirim order."><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg> Order otomatis OFF</span>
+        <button id="refresh" class="refresh" type="button" title="Perbarui data"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 8a7 7 0 0112-2l2 6M4 12l2 6a7 7 0 0012-2"/></svg><span>Segarkan</span></button>
+      </div>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="workspace-title">
+      <div>
+        <div class="eyebrow"><span class="status-dot"></span> RISET LOKAL</div>
+        <h1 id="workspace-title">Multi-Market Research Desk</h1>
+        <p>Riset BTC/USD, dengan pembanding feed broker BTCUSD dan XAU/USD.</p>
+      </div>
+      <div class="intro-meta"><span>DATA TERAKHIR</span><time id="asof">Menunggu data</time></div>
+    </section>
+    <dl class="systems" aria-label="Status sistem lokal">
+      <div><dt>Ollama</dt><dd id="system-ollama">Memeriksa</dd></div>
+      <div><dt>Qwen</dt><dd id="system-qwen">Memeriksa</dd></div>
+      <div><dt>Snapshot MT5</dt><dd id="system-mt5">Memeriksa</dd></div>
+    </dl>
+    <p id="market-error" class="notice" role="alert" hidden></p>
+    <section class="card demo-pilot-card" aria-labelledby="demo-pilot-title">
+      <header class="card-header">
+        <span class="agent-icon entry-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h11M11 7l5 5-5 5M17 5h3v14h-3"/></svg></span>
+        <div><h2 id="demo-pilot-title">Pilot diagnostik DEMO · Stage 13</h2><p>Status otomatis dan pengunci order · panel baca-saja</p></div>
+        <span id="demo-pilot-state" class="chip warn">Memeriksa gate</span>
+      </header>
+      <dl class="demo-pilot-grid">
+        <div><dt>Profil yang dituju</dt><dd id="pilot-profile">DEMO · FBS-Demo · USD</dd></div>
+        <div><dt>Intent saat ini</dt><dd id="pilot-intent">—</dd></div>
+        <div><dt>Aktivasi order</dt><dd id="pilot-activation">—</dd></div>
+        <div><dt>Risiko per trade</dt><dd id="pilot-risk">—</dd></div>
+        <div><dt>Stop rugi harian</dt><dd id="pilot-daily-stop">—</dd></div>
+        <div><dt>Jumlah order harian</dt><dd id="pilot-order-cap">—</dd></div>
+        <div><dt>Posisi terbuka</dt><dd id="pilot-position-cap">—</dd></div>
+      </dl>
+      <div class="pilot-blockers"><strong>Yang masih menahan order</strong><ul id="demo-pilot-blockers"><li>Memeriksa status lokal.</li></ul></div>
+    </section>
+    <section class="room" aria-labelledby="room-title">
+      <header class="room-header"><div><h2 id="room-title">Kantor virtual</h2><p id="break-director">Qwen menyiapkan giliran rehat.</p></div><span id="room-live" class="room-live" role="status">Memeriksa aktivitas</span></header>
+      <div class="office-scene">
+      <div class="office-wall" aria-hidden="true">
+        <div class="office-board"><span>MARKET RESEARCH</span><svg viewBox="0 0 75 24"><path d="M2 19l13-5 9 2 12-10 9 4 11-6 10 3 7-6"/></svg></div>
+      </div>
+      <div class="room-floor">
+        <a class="desk data-desk" data-role="data" href="#desk-data">
+          <div class="station"><span class="station-light"></span>
+            <div class="chair" aria-hidden="true"></div>
+            <div class="avatar" aria-hidden="true"></div>
+            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
+            <div class="walker" aria-hidden="true"></div>
+            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M7 17h5l3-7 4 11 4-5h7"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div></div>
+          </div>
+          <div class="desk-caption"><strong>Data BTC/USD</strong><span id="activity-data">Menunggu</span></div>
+        </a>
+        <a class="desk zone-desk" data-role="zone" href="#desk-zone">
+          <div class="station"><span class="station-light"></span>
+            <div class="chair" aria-hidden="true"></div>
+            <div class="avatar" aria-hidden="true"></div>
+            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
+            <div class="walker" aria-hidden="true"></div>
+            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M7 11h22M7 22h22M10 15h16v4H10z"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div></div>
+          </div>
+          <div class="desk-caption"><strong>Analis Zona</strong><span id="activity-zone">Menunggu</span></div>
+        </a>
+        <a class="desk entry-desk" data-role="entry" href="#desk-entry">
+          <div class="station"><span class="station-light"></span>
+            <div class="chair" aria-hidden="true"></div>
+            <div class="avatar" aria-hidden="true"></div>
+            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
+            <div class="walker" aria-hidden="true"></div>
+            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M10 17l5 5 11-13"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div></div>
+          </div>
+          <div class="desk-caption"><strong>Pemeriksa Entry</strong><span id="activity-entry">Menunggu</span></div>
+        </a>
+        <a class="desk qwen-desk" data-role="qwen" href="#desk-qwen">
+          <div class="station"><span class="station-light"></span>
+            <div class="chair" aria-hidden="true"></div>
+            <div class="avatar" aria-hidden="true"></div>
+            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
+            <div class="walker" aria-hidden="true"></div>
+            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M9 10h18v12H14l-4 3v-3H9zM13 16h10"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div></div>
+          </div>
+          <div class="desk-caption"><strong>Qwen Lokal</strong><span id="activity-qwen">Menunggu</span></div>
+        </a>
+        <section class="break-room-area" aria-label="Ruang rehat bersama">
+          <div class="break-zone" aria-label="Meja minuman dan makanan">
+            <span class="break-zone-title">MEJA REHAT</span>
+            <div class="break-tabletop">
+              <div class="break-stations">
+                <div class="break-station" id="break-coffee" data-break-destination="coffee">
+                  <span class="break-prop coffee-prop" role="img" aria-label="Mesin kopi"></span>
+                </div>
+                <div class="break-station" id="break-water" data-break-destination="water">
+                  <img class="water-prop" src="/office-dispenser.png" alt="Dispenser air">
+                </div>
+                <div class="break-station" id="break-snack" data-break-destination="snack">
+                  <img class="snack-prop" src="/office-snack.png" alt="Keranjang camilan">
+                </div>
+              </div>
+            </div>
+            <div class="break-table-front" aria-hidden="true"></div>
+          </div>
+          <div class="stretch-corner break-station" id="break-stretch" data-break-destination="stretch">
+            <span class="break-prop stretch-prop" role="img" aria-label="Matras dan perlengkapan peregangan"></span>
+          </div>
+        </section>
+      </div>
+      </div>
+      <div class="room-footer"><span id="room-last">Belum ada aktivitas baru.</span><span>Aktivitas riset · order OFF</span></div>
+    </section>
+    <section class="card validation-card" aria-labelledby="broker-cohort-title">
+      <header class="card-header">
+        <span class="agent-icon zone-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M7 15l4-4 3 2 5-6"/></svg></span>
+        <div><h2 id="broker-cohort-title">Validasi feed broker</h2><p id="broker-cohort-window">Menunggu arsip prospektif MT5</p></div>
+        <span id="broker-cohort-state" class="chip warn">Mengumpulkan</span>
+      </header>
+      <dl class="validation-grid">
+        <div><dt>BTCUSD M1</dt><dd id="broker-btc-m1">—</dd><span id="broker-btc-range"></span></div>
+        <div><dt>XAUUSD M1</dt><dd id="broker-xau-m1">—</dd><span id="broker-xau-range"></span></div>
+        <div><dt>Gap data</dt><dd id="broker-gaps">—</dd><span>BTCUSD + XAUUSD</span></div>
+        <div><dt>Revisi candle</dt><dd id="broker-revisions">—</dd><span>Harus 0 untuk lolos integritas</span></div>
+      </dl>
+      <p id="broker-cohort-note" class="validation-observation">Arsip candle mentah saja; strategi belum dinilai dan order tetap OFF.</p>
+    </section>
+    <section class="card validation-card" aria-labelledby="validation-title">
+      <header class="card-header">
+        <span class="agent-icon zone-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M7 15l4-4 3 2 5-6"/></svg></span>
+        <div><h2 id="validation-title">Arsip lama BTC/USDT</h2><p id="validation-window">Bukan validasi broker BTCUSD</p></div>
+        <span id="strategy-readiness" class="chip warn">Stage 12 belum lulus</span>
+      </header>
+      <p id="validation-error" class="notice" role="alert" hidden></p>
+      <dl class="validation-grid">
+        <div><dt>Posisi simulasi</dt><dd id="sim-positions">—</dd><span id="sim-open"></span></div>
+        <div><dt>Hasil bersih</dt><dd id="sim-net">—</dd><span id="sim-cost"></span></div>
+        <div><dt>Dengan biaya 2×</dt><dd id="sim-stress">—</dd><span>R terhadap risiko awal</span></div>
+        <div><dt>Cakupan periode</dt><dd id="validation-coverage">—</dd><span id="validation-days"></span></div>
+      </dl>
+      <p id="validation-observation" class="validation-observation">Menunggu status pengamat.</p>
+      <div class="broker-profile" aria-live="polite"><strong>Status akun dan simbol MT5</strong><p id="broker-profile-status">Menunggu profil read-only dari BTCUSD dan XAUUSD.</p></div>
+      <details class="gate-list" open>
+        <summary>Gerbang evaluasi strategi Stage 12 <span id="gates-pending">—</span></summary>
+        <ul id="gates"></ul>
+      </details>
+      <p class="validation-observation">Gerbang di atas menentukan penerimaan strategi Stage 12 dan kelayakan LIVE. Pilot diagnostik Stage 13 DEMO dapat berjalan sebelum semuanya lulus, tetapi tetap memerlukan pemeriksaan broker dan pengamanan DEMO tersendiri.</p>
+    </section>
+    <section class="card source-card" aria-labelledby="source-title">
+      <header class="card-header">
+        <span class="agent-icon market-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M12 4v16"/><circle cx="12" cy="12" r="8"/></svg></span>
+        <div><h2 id="source-title">Pembanding sumber BTCUSD dan XAUUSD</h2><p id="source-updated">Membandingkan candle broker tertutup dengan referensi publik.</p></div>
+        <span id="source-status" class="chip">Memuat</span>
+      </header>
+      <p id="source-error" class="notice" role="alert" hidden></p>
+      <div class="source-grid">
+        <section aria-labelledby="source-btc-title">
+          <h3 id="source-btc-title">BTCUSD · Kraken BTC/USD</h3>
+          <div class="source-table-wrap">
+            <table class="source-table">
+              <thead><tr><th>TF</th><th>Status</th><th>Broker</th><th>Kraken</th><th>Selisih</th></tr></thead>
+              <tbody>
+                <tr data-source-btc="M1"><th>M1</th><td id="src-btc-M1-state">—</td><td id="src-btc-M1-broker">—</td><td id="src-btc-M1-public">—</td><td id="src-btc-M1-delta">—</td></tr>
+                <tr data-source-btc="M5"><th>M5</th><td id="src-btc-M5-state">—</td><td id="src-btc-M5-broker">—</td><td id="src-btc-M5-public">—</td><td id="src-btc-M5-delta">—</td></tr>
+                <tr data-source-btc="M15"><th>M15</th><td id="src-btc-M15-state">—</td><td id="src-btc-M15-broker">—</td><td id="src-btc-M15-public">—</td><td id="src-btc-M15-delta">—</td></tr>
+                <tr data-source-btc="H1"><th>H1</th><td id="src-btc-H1-state">—</td><td id="src-btc-H1-broker">—</td><td id="src-btc-H1-public">—</td><td id="src-btc-H1-delta">—</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section aria-labelledby="source-xau-title">
+          <h3 id="source-xau-title">XAUUSD · Gold API XAU/USD</h3>
+          <dl class="source-xau-grid">
+            <div><dt>Status feed</dt><dd id="src-xau-state">—</dd></div>
+            <div><dt>Close M1 broker</dt><dd id="src-xau-broker">—</dd></div>
+            <div><dt>Spot publik</dt><dd id="src-xau-public">—</dd></div>
+            <div><dt>Selisih vs spot</dt><dd id="src-xau-delta">—</dd></div>
+            <div><dt>Umur spot publik</dt><dd id="src-xau-age">—</dd></div>
+            <div><dt>Jarak timestamp</dt><dd id="src-xau-time-delta">—</dd></div>
+          </dl>
+          <p id="src-xau-times" class="source-caption">Timestamp akan tampil setelah feed tersedia.</p>
+        </section>
+      </div>
+      <p class="source-caption">Dua feed tetap terpisah. Selisih harga adalah pemeriksaan kualitas data, bukan sinyal atau keputusan trade.</p>
+    </section>
+    <section id="xau-analysis" class="card xau-analysis-card" aria-labelledby="xau-analysis-title">
+      <header class="card-header">
+        <span class="agent-icon market-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M4 7h16M6 7l-3 6h6L6 7zm12 0-3 6h6l-3-6zM7 21h10"/></svg></span>
+        <div><h2 id="xau-analysis-title">Analisa XAU/USD</h2><p id="xau-asof">BTC/USD tetap dianalisis terpisah · menunggu feed XAUUSD</p></div>
+        <span id="xau-analysis-status" class="chip">Memuat</span>
+      </header>
+      <p id="xau-analysis-error" class="notice" role="alert" hidden></p>
+      <div class="xau-analysis-summary">
+        <div><span class="label">CLOSE TERAKHIR · M1</span><strong id="xau-price">—</strong><small>USD per troy ounce · feed broker XAUUSD</small></div>
+        <div><span class="label">KONDISI H1</span><strong id="xau-state">—</strong><small id="xau-bias">Bias —</small></div>
+        <div><span class="label">REVIEW ENTRY</span><strong id="xau-decision">—</strong><small id="xau-profile">M15 struktur · M5 setup · M1 pemicu</small></div>
+      </div>
+      <div class="xau-analysis-grid">
+        <div class="plot xau-plot"><canvas id="xau-chart" role="img" aria-label="Grafik 90 candle tertutup M1 XAU/USD"></canvas><p id="xau-chart-empty">Menunggu riwayat candle XAUUSD.</p></div>
+        <dl class="details xau-details">
+          <div><dt>Zona entry M5</dt><dd id="xau-zone">—</dd></div>
+          <div><dt>Batas pembatalan</dt><dd id="xau-invalidation">—</dd></div>
+          <div><dt>Timeframe searah</dt><dd id="xau-aligned">—</dd></div>
+          <div><dt>Timeframe konflik</dt><dd id="xau-conflict">—</dd></div>
+          <div><dt>R:R proyeksi</dt><dd id="xau-rr">—</dd></div>
+          <div><dt>Setup M5</dt><dd id="xau-setup">—</dd></div>
+          <div><dt>Pemicu M1</dt><dd id="xau-trigger">—</dd></div>
+        </dl>
+      </div>
+      <div class="reason xau-reason"><span class="label">ARTI STATUS</span><p id="xau-reason">Analisis akan memakai candle broker yang sudah tertutup. Data XAU tetap terpisah dari BTC/USD.</p></div>
+      <p class="xau-guardrail">Mode riset eksploratif: ambang analisis belum divalidasi khusus untuk emas. Status ini bukan instruksi order.</p>
+    </section>
+    <section class="card m1-scan-card" aria-labelledby="m1-scan-title">
+      <header class="card-header">
+        <span class="agent-icon entry-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span>
+        <div><h2 id="m1-scan-title">Scanner mikro M1</h2><p>Rentang 20 candle tertutup · hitungan 60 candle terakhir</p></div>
+        <span class="chip info">Observasi saja</span>
+      </header>
+      <div class="m1-scan-pairs">
+        <article class="m1-scan-instrument">
+          <header><h3>BTC/USD · Kraken</h3><span id="m1-btc-state" class="chip">Memuat</span></header>
+          <p id="m1-btc-summary">Menunggu candle tertutup.</p>
+          <dl><div><dt>Tanda mikro / 60 candle</dt><dd id="m1-btc-count">—</dd></div><div><dt>Rentang 20 candle</dt><dd id="m1-btc-range">—</dd></div><div><dt>Candle terakhir</dt><dd id="m1-btc-time">—</dd></div></dl>
+        </article>
+        <article class="m1-scan-instrument">
+          <header><h3>XAU/USD · broker</h3><span id="m1-xau-state" class="chip">Memuat</span></header>
+          <p id="m1-xau-summary">Menunggu candle tertutup.</p>
+          <dl><div><dt>Tanda mikro / 60 candle</dt><dd id="m1-xau-count">—</dd></div><div><dt>Rentang 20 candle</dt><dd id="m1-xau-range">—</dd></div><div><dt>Candle terakhir</dt><dd id="m1-xau-time">—</dd></div></dl>
+        </article>
+      </div>
+      <p class="m1-scan-caveat">Breakout dan sweep-reclaim hanya tanda mikrostruktur. Keduanya bukan setup entry; scanner tidak menghitung spread, komisi, atau slippage.</p>
+    </section>
+    <div class="grid">
+      <section id="desk-data" class="card market-card" aria-labelledby="market-title">
+        <header class="card-header">
+          <span class="agent-icon market-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18M6 15l4-4 4 2 6-7"/></svg></span>
+          <div><h2 id="market-title">Data BTC/USD</h2><p>Kraken spot · BTC/USD</p></div>
+          <span id="feed-status" class="chip">Memuat</span>
+        </header>
+        <div class="price-row"><div><span class="label">CLOSE TERAKHIR · M1</span><div id="price" class="price">—</div></div><span id="movement" class="movement"></span></div>
+        <div class="plot">
+          <canvas id="chart" role="img" aria-label="Grafik 90 harga penutupan M1 BTC/USD"></canvas>
+          <p id="chart-empty">Menunggu candle tertutup.</p>
+        </div>
+        <dl id="frames" class="frame-list">
+          <div><dt>H1</dt><dd>—</dd></div><div><dt>M15</dt><dd>—</dd></div>
+          <div><dt>M5</dt><dd>—</dd></div><div><dt>M1</dt><dd>—</dd></div>
+        </dl>
+      </section>
+      <section id="desk-zone" class="card zone-card" aria-labelledby="zone-title">
+        <header class="card-header">
+          <span class="agent-icon zone-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="8" rx="2"/><path d="M4 4h16M4 20h16"/></svg></span>
+          <div><h2 id="zone-title">Analis Zona</h2><p>Area pantauan dan level batal</p></div>
+          <span id="bias" class="chip">—</span>
+        </header>
+        <div class="zone-value">
+          <span class="label">ZONA ENTRY · M5</span><strong id="zone-range">—</strong>
+          <span id="zone-type">Menunggu analisis</span>
+        </div>
+        <dl class="details">
+          <div><dt>Level batal</dt><dd id="invalidation">—</dd></div>
+          <div><dt>Timeframe searah</dt><dd id="aligned">—</dd></div>
+          <div><dt>Timeframe konflik</dt><dd id="conflict">—</dd></div>
+          <div><dt>R:R proyeksi</dt><dd id="rr">—</dd></div>
+        </dl>
+      </section>
+      <section id="desk-entry" class="card entry-card" aria-labelledby="entry-title">
+        <header class="card-header">
+          <span class="agent-icon entry-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg></span>
+          <div><h2 id="entry-title">Pemeriksa Entry</h2><p>Konfirmasi M5 dan pemicu M1</p></div>
+          <span id="decision" class="chip">—</span>
+        </header>
+        <div class="profile-control">
+          <label for="analysis-profile">Gaya pantauan</label>
+          <select id="analysis-profile">
+            <option value="sniper">Sniper · H1/M15/M5/M1</option>
+            <option value="scalping">Scalping · M15/M5/M1</option>
+            <option value="intraday">Day trade · H1/M15/M5</option>
+            <option value="swing">Swing · H4/D1/H1 (data belum tersedia)</option>
+            <option value="position">Daily/position · D1/H4 (data belum tersedia)</option>
+          </select>
+          <p id="profile-note" role="status">Menyorot H1/M15 sebagai konteks, M5 setup, dan M1 pemicu. Status tetap mengikuti engine entry yang sama.</p>
+        </div>
+        <div class="reason" role="status"><span class="label">ALASAN KEPUTUSAN</span><p id="reason">Menunggu analisis.</p></div>
+        <dl class="details">
+          <div><dt>Setup M5</dt><dd id="setup">—</dd></div>
+          <div><dt>Pemicu M1</dt><dd id="trigger">—</dd></div>
+          <div><dt>Berlaku hingga</dt><dd id="expires">—</dd></div>
+        </dl>
+      </section>
+      <section id="desk-qwen" class="card chat-card" aria-labelledby="qwen-title">
+        <header class="card-header">
+          <span class="agent-icon qwen-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a7 7 0 01-7 7H5l2-3a7 7 0 1113-4z"/><path d="M10 11h.01m3 0h.01m3 0h.01" stroke-width="2.6"/></svg></span>
+          <div><h2 id="qwen-title">Qwen Lokal</h2><p id="qwen-model">Memeriksa Ollama</p></div>
+          <span id="qwen-status" class="chip">Memeriksa</span>
+        </header>
+        <div id="chat" class="chat-feed" role="log" aria-label="Percakapan dengan Qwen">
+          <p class="chat-empty">Tanya tentang zona, pemicu, atau alasan skip pada data BTC terbaru.</p>
+        </div>
+        <div class="quick-questions" aria-label="Contoh pertanyaan">
+          <button type="button" data-question="Di mana zona entry BTC dan level batal?">Zona entry</button>
+          <button type="button" data-question="Apa pemicu M1 yang harus ditunggu?">Pemicu M1</button>
+          <button type="button" data-question="Kenapa keputusan sekarang dan kapan harus skip?">Kapan skip?</button>
+        </div>
+        <form id="chat-form">
+          <label for="question-symbol" class="sr-only">Instrumen untuk ditanyakan</label>
+          <select id="question-symbol" class="chat-pair-select"><option value="BTC/USD">BTC/USD</option><option value="XAU/USD">XAU/USD</option></select>
+          <label for="question" class="sr-only">Pertanyaan untuk Qwen</label>
+          <input id="question" placeholder="Tanya Qwen…" maxlength="1000" required autocomplete="off">
+          <button id="send" type="submit">Tanya <span aria-hidden="true">↗</span></button>
+        </form>
+        <p class="source-caption">Qwen/Ollama menjelaskan review deterministik untuk instrumen yang dipilih. Model tidak mengubah status review dan tidak mengirim order.</p>
+      </section>
+    </div>
+    <footer>Data Kraken Spot bisa berbeda dari chart broker MT5. <span>Jam ditampilkan dalam WITA.</span></footer>
+  </main>
+</body>
+</html>

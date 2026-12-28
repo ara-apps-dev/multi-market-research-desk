@@ -1,0 +1,125 @@
+# Multi-Market Research Desk — indikator MT5
+
+`Stage8MTFVisualizer` membaca snapshot riset BTC/USD atau XAU/USD dan menampilkan kondisi pasar, bias, zona, event struktur, serta peringatan dalam bahasa Indonesia. Jalankan sebagai **custom indicator** dari Navigator MT5. Biarkan Algo Trading dan izin DLL tetap nonaktif.
+
+## Pilih folder terminal
+
+Di terminal tujuan, buka **File → Open Data Folder**. Gunakan folder yang memuat subfolder `MQL5` sebagai `--data-dir`. Ini penting bila ada beberapa instalasi atau profil terminal. Source dan hasil kompilasi masuk ke `MQL5/Indicators`. Bridge masuk ke `MQL5/Files`. [Struktur folder MetaEditor](https://www.metatrader5.com/en/metaeditor/help/structure) · [File sandbox MQL5](https://www.mql5.com/en/docs/files/fileopen)
+
+Pada paket resmi macOS, folder default biasanya berada di `~/Library/Application Support/net.metaquotes.wine.metatrader5/drive_c/Program Files/MetaTrader 5`. Konfirmasi lewat menu terminal sebelum menggunakan path ini. [Panduan MT5 untuk macOS](https://www.metatrader5.com/en/terminal/help/start_advanced/install_mac)
+
+## Siapkan dan pasang
+
+Jalankan dari root workspace Multi-Market Research Desk. Jika sudah ada data forward, perintah berikut menghasilkan laporan dan snapshot dalam `data/`.
+
+```bash
+.venv/bin/python main.py stage8-analyze --symbol BTC/USDT --asof last --export
+```
+
+Masukkan path folder terminal dari langkah sebelumnya, lalu preview pemasangan.
+
+```bash
+MT5_DATA_DIR='/path/to/terminal-data-folder'
+bash mt5/install.sh --data-dir "$MT5_DATA_DIR" \
+  --snapshot data/stage8_mtf_snapshot.txt --dry-run
+```
+
+Untuk pemasangan dengan kompilasi otomatis pada macOS/Wine yang sudah tersedia, jalankan:
+
+```bash
+bash mt5/install.sh --data-dir "$MT5_DATA_DIR" \
+  --snapshot data/stage8_mtf_snapshot.txt --compile
+```
+
+Jika instalasi Wine khusus, atur `MT5_WINE` ke executable Wine, `MT5_WINEPREFIX` ke prefix, dan `MT5_METAEDITOR` ke `metaeditor64.exe`. Installer mengompilasi salinan sementara dan memeriksa hasil log serta file `.ex5` sebelum menyalinnya. Perubahan pada file yang sudah ada menghasilkan cadangan `.stage8-backup.*`. Secara manual, jalankan installer tanpa `--compile` atau salin source ke `MQL5/Indicators`, lalu buka `Stage8MTFVisualizer.mq5` di MetaEditor dan tekan **F7**. Periksa hasil kompilasi di Toolbox. [Kompilasi di MetaEditor](https://www.metatrader5.com/en/metaeditor/help/development/compile) · [Kompilasi melalui command line](https://www.metatrader5.com/en/metaeditor/help/beginning/integration_ide)
+
+Di MT5, segarkan **Navigator → Indicators** lalu pasang `Stage8MTFVisualizer` pada chart BTCUSD atau XAUUSD. Kosongkan `InpBridgeFile` agar indikator memilih `stage8_mtf_snapshot.txt` untuk BTCUSD dan `stage8_xau_snapshot.txt` untuk XAUUSD. Dashboard lokal menulis kedua bridge dari data tertutup masing-masing; panel menampilkan waktu data dan tetap berstatus riset/order OFF. `InpRefreshSeconds` mengatur pembaruan, dengan default 30 detik. [Navigator MetaEditor](https://www.metatrader5.com/en/metaeditor/help/workspace/navigator)
+
+Untuk memperbarui bridge tanpa memasang ulang indikator, jalankan:
+
+```bash
+.venv/bin/python main.py stage8-analyze --symbol BTC/USDT --asof last --export \
+  --mt5-dir "$MT5_DATA_DIR/MQL5/Files"
+```
+
+## Pemeriksaan jika ada masalah
+
+| Gejala | Pemeriksaan |
+| --- | --- |
+| Indikator belum muncul | Pastikan kompilasi menghasilkan `Stage8MTFVisualizer.ex5` di folder `MQL5/Indicators` milik terminal yang terbuka. Segarkan Navigator. |
+| `FileOpen gagal` atau panel menunggu | Pastikan bridge ada di `MQL5/Files` terminal tersebut dan nama pada `InpBridgeFile` sama persis. Periksa tab Experts untuk pesan indikator. |
+| Header tidak dikenali | Regenerasi `stage8_mtf_snapshot.txt` lewat perintah Python di atas. Baris pertama harus `STAGE8_SNAPSHOT\|stage8-snapshot-1.0`. |
+| Karakter panel rusak | Kompilasi ulang source terbaru. Indikator membaca bridge sebagai UTF-8. |
+| `PARTIAL`, timeframe stale, atau layer kosong | Periksa cutoff dan ketersediaan candle tertutup per timeframe. Untuk objek di luar area chart, periksa simbol, skala harga, dan `InpMaxDistancePct`. |
+| Kompilasi otomatis gagal | Gunakan F7 di MetaEditor dari instalasi terminal tujuan dan periksa bahwa log menunjukkan nol error. |
+
+Penerimaan Phase F mencakup kompilasi native dengan MetaEditor melalui Wine dan pemasangan ke folder terminal sementara. Pemasangan chart pada terminal aktif merupakan bagian dari verifikasi end-to-end Phase G.
+
+### Panel dan agenda
+
+Panel berada di kiri bawah secara default. Gunakan `InpPanelOnRight` dan
+`InpPanelAtBottom` untuk memilih posisi. `InpShowAgenda` menampilkan agenda terdekat per kategori.
+Salin `mt5/stage9_agenda.txt` ke `MQL5/Files`. Format UTF-8 per baris adalah
+`epoch_detik_UTC|USD_atau_BTC|judul`. Jam pada panel menggunakan UTC.
+File ini diperbarui manual. Indikator melewati acara lampau dan memilih acara
+terdekat dari isi file. Jadwal awal USD berasal dari [Fed](https://www.federalreserve.gov/newsevents/2026-december.htm)
+dan [BLS](https://www.bls.gov/schedule/2027/01_sched_list.htm), sedangkan expiry
+BTC berasal dari [kalender CME](https://www.cmegroup.com/markets/cryptocurrencies/bitcoin/bitcoin/calendar)
+dan [spesifikasi CME](https://www.cmegroup.com/markets/cryptocurrencies/bitcoin/bitcoin/specs).
+
+## Read-only broker feed export
+
+`ResearchFeedExporter` writes up to 300 closed M1, M5, M15 and H1 candles for
+the chart's current symbol to `MQL5/Files/research_feed_<symbol>.csv`. It
+includes a configurable broker label, exact symbol, collection time, server
+UTC offset, OHLC, tick volume and spread points. It has no order functions.
+Changing broker requires updating the label and checking that broker's symbol
+alias and server offset, but does not require a code change.
+
+To start a local read-only export, refresh **Navigator → Indicators**, then
+reattach `ResearchFeedExporter` to both BTCUSD and XAUUSD so the updated
+history setting loads. Set a clear source label such as `MT5_DEMO`. Files
+appear separately by chart symbol. The XAU dashboard analysis needs at least
+100 closed bars on each of M1/M5/M15/H1. It uses broker OHLC history; Gold API
+spot is only a source-quality cross-check. XAU output is exploratory because
+the current analysis thresholds have not been validated specifically for gold.
+The exporter does not alter Stage 12 data. Check the Experts log if MT5 has not
+loaded enough history.
+
+The local read-only comparator accepts the terminal Files directory:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m dashboard.multi_source \
+  --mt5-files "$MT5_DATA_DIR/MQL5/Files"
+```
+
+It compares BTCUSD with Kraken closed OHLC candles and XAUUSD with the
+timestamped public Gold API spot price. XAU is a price cross-check rather than
+multi-timeframe OHLC alignment. A `STALE` or `PARTIAL` state means the broker
+has not supplied a current closed bar for that timeframe.
+
+## Read-only demo account and symbol profile
+
+`ResearchFeedExporter` v1.20 also writes `broker_profile_BTCUSD.csv` and
+`broker_profile_XAUUSD.csv` into the same `MQL5/Files` directory. Each file
+contains the account mode/server/currency, balance/equity, leverage, and that
+chart symbol's contract size, tick/volume constraints, execution/filling modes,
+current bid/ask, and spread. It does not export the MT5 login number, credentials,
+or call any trading function. The dashboard reads these files and marks them
+stale after 20 seconds. Attach the exporter to both exact broker charts and
+refresh Navigator after installation. A captured profile is evidence for review,
+not a passed broker validation; account allowlisting and cost/fill validation
+remain required.
+
+### Export historis broker untuk replay riset
+
+`ExportHistoryForReview` adalah script sekali jalan dan hanya membaca candle MT5. Jalankan dari Navigator → Scripts pada chart **BTCUSD**, lalu ulangi pada chart **XAUUSD**. Default `InpLookbackDays=30`; CSV ditulis ke `MQL5/Files/historical_review_30d_<SYMBOL>.csv`. Tidak ada fungsi order. Log Experts menampilkan jumlah bar dan rentang yang benar-benar tersedia; kekurangan history akan terlihat sebagai rentang/count yang lebih pendek.
+
+Ekspor 90 hari juga tersedia, tetapi MT5 menyimpan waktu candle dalam waktu server broker. Dataset 90 hari ini mencakup perpindahan DST Eropa; konversi offset historis harus diverifikasi sebelum dipakai untuk replay UTC. Ekspor 30 hari saat ini tidak melintasi transisi DST terakhir dan menjadi langkah historis pertama.
+
+
+### DEMO diagnostic pilot (currently inactive)
+
+The read-only `ResearchFeedExporter` v1.30 must be removed and reattached on BTCUSD and XAUUSD charts so fresh profile CSVs include the local account allowlist field. The local intent publisher and post-close journal LaunchAgents are already running. One `DemoPilotEA` instance is installed; keep it attached to BTCUSD only if reviewing its Experts/Journal output. It can read an intent for either allowed symbol.
+
+The EA defaults are intentionally locked: `InpDemoExecutionEnabled=false`, `InpKillSwitchActive=true`, and `MQL5/Files/demo_pilot_activation.csv` has `enabled=0`. Do not change these to start execution until the fresh profile, current intent, costs, and risk preflight have been reviewed. Its journal is `MQL5/Files/demo_pilot_events.csv`; local Qwen annotations are stored separately in `data/demo_pilot_journal.sqlite3`. The pilot never has a REAL-account route.

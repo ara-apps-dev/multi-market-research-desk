@@ -70,6 +70,15 @@ python -m pip install -r requirements.txt
 python main.py check
 ```
 
+### Profil MT5 DEMO lokal
+
+Salin `config/mt5_demo_profile.example.json` menjadi
+`config/mt5_demo_profile.json` jika ingin menyiapkan pilot DEMO. Contoh profil
+dimulai dalam keadaan nonaktif dengan login `0`. Atur akun DEMO yang diizinkan
+secara lokal pada profil dan input EA, lalu ikuti pemeriksaan di
+[panduan pilot DEMO](data/stage13_demo_pilot.md). Data broker, jurnal, dan
+konfigurasi per akun disimpan secara lokal.
+
 Jika `check` menampilkan `missing_packages` kosong, environment siap.
 
 Catatan storage: proyek ini ringan. Data 180 hari BTC/USDT 1h (4320 bar) berukuran < 1 MB. Tidak ada dependency LLM atau GPU.
