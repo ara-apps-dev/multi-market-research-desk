@@ -39,7 +39,7 @@
     <section class="card demo-pilot-card" aria-labelledby="demo-pilot-title">
       <header class="card-header">
         <span class="agent-icon entry-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h11M11 7l5 5-5 5M17 5h3v14h-3"/></svg></span>
-        <div><h2 id="demo-pilot-title">Pilot diagnostik DEMO · Stage 13</h2><p>Status otomatis dan pengunci order · panel baca-saja</p></div>
+        <div><h2 id="demo-pilot-title">Setup awal · Multi-timeframe</h2><p>MT5 BTCUSD dan XAUUSD · pilot diagnostik DEMO</p></div>
         <span id="demo-pilot-state" class="chip warn">Memeriksa gate</span>
       </header>
       <dl class="demo-pilot-grid">
@@ -52,6 +52,42 @@
         <div><dt>Posisi terbuka</dt><dd id="pilot-position-cap">—</dd></div>
       </dl>
       <div class="pilot-blockers"><strong>Yang masih menahan order</strong><ul id="demo-pilot-blockers"><li>Memeriksa status lokal.</li></ul></div>
+      <div class="original-setup">
+        <h3>Setup dan rencana per simbol</h3>
+        <p>Rencana riset mendukung 1–3 target menurut lot yang muat setelah batas risiko dan margin. Pilot DEMO saat ini memakai satu order dengan target pertama.</p>
+        <div id="original-setup-list" class="m1-scan-pairs" aria-live="polite">Menunggu analisis broker.</div>
+      </div>
+    </section>
+    <section class="card scalp-card" aria-labelledby="scalp-title">
+      <header class="card-header">
+        <div><h2 id="scalp-title">Setup scalping · BTCUSD</h2><p>MT5 · seleksi continuation H1/M15 · pullback M5 · pemicu kuat M1</p></div>
+        <span id="scalp-state" class="chip info">Memuat</span>
+      </header>
+      <div class="m1-scan-instrument">
+        <dl class="scalp-grid scalp-quotes" aria-label="Kutipan BTCUSD dari MT5">
+          <div><dt>Bid · USD</dt><dd id="scalp-bid">—</dd></div>
+          <div><dt>Ask · USD</dt><dd id="scalp-ask">—</dd></div>
+          <div><dt>Spread · USD</dt><dd id="scalp-spread">—</dd></div>
+        </dl>
+        <p id="scalp-quote-time" class="scalp-quote-time">Menunggu kutipan MT5.</p>
+        <dl class="scalp-grid">
+          <div><dt>Konteks H1</dt><dd id="scalp-h1">—</dd></div>
+          <div><dt>Tipe pergerakan</dt><dd id="scalp-context">—</dd></div>
+          <div><dt>Arah M15</dt><dd id="scalp-m15">—</dd></div>
+          <div><dt>Setup M5</dt><dd id="scalp-m5">—</dd></div>
+          <div><dt>Pemicu M1</dt><dd id="scalp-m1">—</dd></div>
+          <div><dt>Pola / candle tersedia</dt><dd id="scalp-count">—</dd></div>
+          <div><dt>R:R estimasi setelah biaya</dt><dd id="scalp-rr">—</dd></div>
+          <div><dt>Candle dinilai</dt><dd id="scalp-time">—</dd></div>
+        </dl>
+        <p id="scalp-frequency">Menunggu cakupan data 24 jam.</p>
+        <p id="scalp-replay">Menunggu simulasi entry dan exit.</p>
+        <p id="scalp-context-stats">Menunggu simulasi per konteks.</p>
+        <p id="scalp-comparison">Menunggu perbandingan filter penutupan M1 dan spread 2×.</p>
+        <p id="scalp-plan">Rencana SL, TP, dan BE akan muncul ketika kandidat lolos.</p>
+        <p id="scalp-reason" aria-live="polite">Menunggu candle broker yang sudah tertutup.</p>
+      </div>
+      <p class="m1-scan-caveat">Ringkasan 24 jam menghitung maksimal satu setup per candle M5 dan arah, sebelum filter biaya. Satu posisi simulasi, satu TP · order MT5 OFF.</p>
     </section>
     <section class="room" aria-labelledby="room-title">
       <header class="room-header"><div><h2 id="room-title">Kantor virtual</h2><p id="break-director">Qwen menyiapkan giliran rehat.</p></div><span id="room-live" class="room-live" role="status">Memeriksa aktivitas</span></header>

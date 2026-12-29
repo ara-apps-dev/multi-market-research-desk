@@ -838,6 +838,22 @@ async function refreshValidation() {
     }
 }
 
+const mt5QuoteClock = new Intl.DateTimeFormat("id-ID", {
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZone: "Asia/Makassar",
+});
+function renderScalpQuote(profile) {
+    const bid = profile?.bid, ask = profile?.ask;
+    const updated = new Date(profile?.collected_at_utc);
+    const valid = Number.isFinite(bid) && bid > 0 && Number.isFinite(ask) &&
+        ask >= bid && Number.isFinite(updated.valueOf()) && Number.isFinite(profile.age_seconds);
+    set("scalp-bid", valid ? price(bid) : "—");
+    set("scalp-ask", valid ? price(ask) : "—");
+    set("scalp-spread", valid ? price(ask - bid) : "—");
+    const freshness = valid && profile.age_seconds > 20 ? "Kutipan basi · " : "";
+    set("scalp-quote-time", valid ? freshness + "Update MT5 " + mt5QuoteClock.format(updated) + " WITA"
+        : "Kutipan BTCUSD dari MT5 belum tersedia.");
+}
+
 let readingBrokerProfile = false;
 async function refreshBrokerProfile() {
     if (readingBrokerProfile) return;
@@ -846,6 +862,7 @@ async function refreshBrokerProfile() {
     try {
         const report = await api("/api/broker-profile");
         const profiles = report.profiles || [];
+        renderScalpQuote(profiles.find(profile => profile.symbol === "BTCUSD"));
         const details = profiles.map(profile => {
             if (!profile.account_currency) return profile.symbol + ": " +
                 ((profile.reasons || ["Belum ada profil"]).join("; "));
@@ -863,6 +880,7 @@ async function refreshBrokerProfile() {
             " · order OFF" + (report.final_broker_validation_passed ? "" : " · validasi broker belum lolos");
         target.title = (report.reasons || []).join("\n");
     } catch (error) {
+        renderScalpQuote();
         target.textContent = "Status MT5 tidak tersedia: " + error.message + " · order OFF";
     } finally {
         readingBrokerProfile = false;
@@ -914,6 +932,126 @@ async function refreshDemoPilotStatus() {
 }
 void refreshDemoPilotStatus();
 setInterval(() => { void refreshDemoPilotStatus(); }, 5_000);
+
+function renderOriginalSetup(row) {
+    const article = document.createElement("article");
+    article.className = "m1-scan-instrument";
+    const header = document.createElement("header");
+    const title = document.createElement("h3");
+    title.textContent = row.symbol;
+    const badge = document.createElement("span");
+    badge.className = "chip info";
+    badge.textContent = {PLAN: "Rencana tersedia", WAIT: "Menunggu", UNAVAILABLE: "Data belum siap"}[row.state] || row.state;
+    header.append(title, badge);
+    const details = document.createElement("dl");
+    function field(label, value) {
+        const cell = document.createElement("div");
+        const term = document.createElement("dt");
+        const text = document.createElement("dd");
+        term.textContent = label;
+        text.textContent = value;
+        cell.append(term, text);
+        details.append(cell);
+    }
+    const zone = row.entry_zone;
+    const direction = {UP: "LONG", DOWN: "SHORT"}[row.direction] || "—";
+    field("Arah", direction);
+    field("Data dinilai", row.asof_utc ? timeLabel(row.asof_utc, true) + " WITA" : "—");
+    field("Setup M5", evidence(row.setup, "—"));
+    field("Pemicu M1", evidence(row.trigger, "—"));
+    field("Zona entry", zone ? price(Number(zone.lower)) + " – " + price(Number(zone.upper)) : "—");
+    field("SL / invalidasi", row.stop ? price(Number(row.stop)) + " · SL rencana"
+        : row.invalidation ? price(Number(row.invalidation.price)) + " · invalidasi" : "—");
+    if (row.break_even) field("Break-even rencana", price(Number(row.break_even.price)) + " setelah " + row.break_even.after);
+    if (!row.targets?.length) field("Target TP", "Menunggu rencana valid");
+    for (const leg of row.targets || []) {
+        field(leg.label + " · rencana", price(Number(leg.target)) + " · " + leg.lots + " lot · R:R " + price(Number(leg.net_rr)));
+    }
+    if (row.demo_order) {
+        field("Satu order pilot · preview", row.demo_order.lots + " lot · TP " + price(row.demo_order.target));
+    }
+    const reason = document.createElement("p");
+    reason.textContent = (row.reasons || []).join(" ") || "Rencana dihitung dari data broker terbaru.";
+    article.append(header, details, reason);
+    return article;
+}
+let readingOriginalSetups = false;
+async function refreshOriginalSetups() {
+    if (readingOriginalSetups) return;
+    readingOriginalSetups = true;
+    try {
+        const data = await api("/api/original-setups");
+        byId("original-setup-list").replaceChildren(...data.setups.map(renderOriginalSetup));
+    } catch {
+        set("original-setup-list", "Detail setup broker belum bisa dibaca.");
+    } finally {
+        readingOriginalSetups = false;
+    }
+}
+void refreshOriginalSetups();
+setInterval(() => { if (!document.hidden) void refreshOriginalSetups(); }, 30_000);
+
+async function refreshScalpResearch() {
+    try {
+        const scalp = await api("/api/scalp-research");
+        const labels = {CANDIDATE: "Kandidat selektif", WAIT: "Menunggu setup", DATA_WAIT: "Menunggu data",
+            COST_WAIT: "Menunggu biaya", FILTERED: "Tersaring"};
+        chip("scalp-state", labels[scalp.state] || "Tidak tersedia", scalp.state === "CANDIDATE" ? "ok" : "info");
+        const contexts = {CONTINUATION: "Continuation", REVERSAL: "Reversal M15",
+            TRANSITION: "Transisi", UNAVAILABLE: "H1 belum cukup"};
+        set("scalp-h1", scalp.h1_bias || "—");
+        set("scalp-context", contexts[scalp.market_context] || "—");
+        set("scalp-m15", scalp.m15_bias || "—");
+        set("scalp-m5", scalp.m5_setup || "—");
+        set("scalp-m1", scalp.m1_trigger === "SWEEP_RECLAIM" ? "Sweep-reclaim" : (scalp.m1_trigger || "—"));
+        set("scalp-count", Number.isInteger(scalp.sample_bars) ? scalp.patterns_60 + " / " + scalp.sample_bars : "—");
+        set("scalp-rr", Number.isFinite(scalp.net_rr) ? scalp.net_rr.toFixed(2) : "—");
+        set("scalp-time", scalp.asof_utc ? timeLabel(scalp.asof_utc, true) + " WITA" : "—");
+        const daily = scalp.daily;
+        set("scalp-frequency", daily ? "24 jam · " + daily.distinct_setups + " setup · data " +
+            daily.observed_minutes + "/" + daily.window_minutes + " menit" : "Cakupan 24 jam belum tersedia.");
+        const replay = daily?.selective;
+        const baseline = daily?.replay;
+        set("scalp-replay", replay?.state === "SIMULATED"
+            ? "Simulasi selektif · " + replay.entries + " entry · " + replay.TP + " TP · " + replay.SL +
+              " SL · " + replay.BE + " BE · " + replay.TIME + " batas waktu" +
+              (replay.open ? " · 1 terbuka" : "") + (replay.gap ? " · " + replay.gap + " exit tak diketahui (gap)" : "") +
+              " · net tertutup " + replay.net_usd.toFixed(2) + " USD"
+            : "Simulasi belum tersedia. Menunggu profil biaya broker.");
+        set("scalp-context-stats", baseline?.state === "SIMULATED" && baseline.by_context
+            ? Object.entries(contexts).filter(([key]) => key !== "UNAVAILABLE" || baseline.by_context[key]?.entries)
+                .map(([key, label]) => label + ": " + baseline.by_context[key].entries + " entry, " +
+                    baseline.by_context[key].net_usd.toFixed(2) + " USD net").join(" · ") + " (aturan awal)"
+            : "Simulasi per konteks belum tersedia.");
+        const comparison = daily?.comparison;
+        const variant = comparison?.strong_close;
+        const summary = run => run.entries + " entry, " + run.net_usd.toFixed(2) +
+            " USD net, drawdown " + run.max_drawdown_usd.toFixed(2) + " USD" +
+            (run.profit_factor === null ? "" : ", PF " + run.profit_factor.toFixed(2));
+        set("scalp-comparison", variant?.state === "SIMULATED"
+            ? "Awal: " + summary(baseline) + " · Tutup M1 kuat: " + summary(variant) +
+              " · Spread 2×: awal " + summary(comparison.baseline_wide_spread) +
+              " / varian " + summary(comparison.strong_close_wide_spread)
+            : "Perbandingan filter dan spread belum tersedia.");
+        const plan = scalp.plan;
+        set("scalp-plan", plan ? "Rencana " + scalp.direction + " · SL " + plan.sl.toFixed(2) +
+            " · TP " + plan.tp.toFixed(2) + " · BE " + plan.be.toFixed(2) +
+            " setelah " + plan.be_trigger.toFixed(2) + " · maks. " + plan.max_hold_bars + " candle"
+            : "Rencana SL, TP, dan BE akan muncul ketika kandidat lolos.");
+        set("scalp-reason", scalp.reason || "Menunggu data broker.");
+    } catch {
+        chip("scalp-state", "Tidak tersedia", "warn");
+        for (const field of ["h1", "context", "m15", "m5", "m1", "count", "rr", "time"]) set("scalp-" + field, "—");
+        set("scalp-frequency", "Cakupan 24 jam belum tersedia.");
+        set("scalp-replay", "Simulasi belum tersedia.");
+        set("scalp-context-stats", "Simulasi per konteks belum tersedia.");
+        set("scalp-comparison", "Perbandingan filter dan spread belum tersedia.");
+        set("scalp-plan", "Rencana scalping belum tersedia.");
+        set("scalp-reason", "Status scalping belum bisa dibaca.");
+    }
+}
+void refreshScalpResearch();
+setInterval(() => { if (!document.hidden) void refreshScalpResearch(); }, 15_000);
 
 async function refreshBridge() {
     try {

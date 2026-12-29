@@ -648,3 +648,18 @@ footer{padding:16px 0 23px;font-size:12px;color:var(--muted);display:flex;justif
 @media(max-width:420px){
   .office-scene .break-room-area{row-gap:46px}
 }
+
+.scalp-card{margin-bottom:18px}
+.scalp-card .scalp-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.scalp-card :is(#scalp-frequency,#scalp-reason){margin:12px 0 0;min-height:0}
+@media(max-width:520px){.scalp-card .scalp-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.original-setup{margin-top:14px}
+.original-setup h3{margin:0 0 6px;font-size:14px}
+.original-setup>p{font-size:12px;margin:0 0 10px;color:var(--muted)}
+.original-setup .m1-scan-instrument p{min-height:0;margin:8px 0 0}
+.original-setup .m1-scan-instrument dl{grid-template-columns:repeat(2,minmax(0,1fr))}
+
+.scalp-card .scalp-quotes{grid-template-columns:repeat(3,minmax(0,1fr))}
+.scalp-card .scalp-quotes dd{font-variant-numeric:tabular-nums}
+.scalp-card .m1-scan-instrument .scalp-quote-time{min-height:0;margin:6px 0 12px;color:var(--muted);font-size:12px}

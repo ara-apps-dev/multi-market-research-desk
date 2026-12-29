@@ -105,3 +105,69 @@ selector lets Ollama explain either instrument's deterministic entry review;
 Qwen cannot change the review or submit orders. XAU output is exploratory:
 Stage 8 thresholds have not been independently validated or calibrated for
 gold.
+
+### Scalping BTCUSD · riset
+
+Dasbor menampilkan jalur terpisah dari analisis multi timeframe yang sudah ada.
+Jalur ini memakai feed BTCUSD MT5 dan mengevaluasi candle yang sudah tutup pada
+cutoff M1. M15 menetapkan arah dengan membandingkan rata-rata empat candle
+terakhir dengan empat candle sebelumnya. M5 mencari pullback yang menjaga batas
+struktur enam candle. M1 memicu pola setelah breakout atau sweep-reclaim searah
+M15 pada rentang lima candle sebelumnya. H1 memberi konteks tanpa menjadi
+syarat entry. Candle yang
+kedaluwarsa atau memiliki gap di jendela evaluasi menghasilkan status menunggu.
+
+Tabulasi 60 candle M1 menghitung pola sebelum filter biaya. Ringkasan 24 jam
+menampilkan berapa menit yang dapat dievaluasi dan menghitung maksimal satu
+setup per candle M5 dan arah, juga sebelum filter biaya. Tidak ada kuota jumlah entry. Jika ekspor MT5 hanya berisi
+300 candle M1, ringkasan menggunakan cakupan parsial. Kandidat
+terbaru dapat tersaring oleh perkiraan spread, slippage, komisi, jarak stop/target,
+risiko lot minimum, atau margin. Ambang awal riset R:R setelah estimasi biaya
+adalah 1,25. Kandidat tampil di `/api/scalp-research` dan dasbor dengan order OFF.
+
+Simulasi exit memakai pembukaan candle M1 berikutnya sebagai perkiraan entry dan
+spread dari candle sinyal yang sudah tutup. SL mengikuti ekstrem rentang M1.
+TP tunggal memakai 1,25R bersih selama masih dalam ruang menuju target struktur
+M5. Setelah 1R bersih tersentuh, stop pindah ke harga impas termasuk estimasi
+biaya mulai candle berikutnya. Posisi yang masih terbuka ditutup pada akhir
+candle ke-10. Bila SL dan TP sama-sama tersentuh dalam satu candle, simulasi
+memilih SL. Gap membuat hasil posisi tidak diketahui dan menghentikan entry
+baru untuk sisa hari UTC tersebut.
+
+Replay mengizinkan satu posisi pada satu waktu, memakai lot minimum dan asumsi
+profil DEMO saat ini, serta menghentikan entry harian ketika rugi bersih mencapai
+batas profil. Hasil berbasis OHLC dan estimasi biaya, bukan fill broker. Jalur
+ini terpisah dari setup multi-target dan menjalankan order OFF.
+
+Perbandingan riset menjalankan aturan awal dan varian penutupan M1 kuat pada
+jendela dan aturan exit yang sama. Varian ini mensyaratkan body searah minimal
+sepertiga rentang candle dan close berada di sepertiga ujung searah posisi.
+Keduanya juga disimulasikan dengan spread dua kali lipat. Kartu menampilkan
+jumlah entry, hasil bersih, drawdown dari posisi tertutup, dan profit factor
+bila ada kerugian tertutup. Varian dengan nol entry belum memberi bukti
+profitabilitas.
+
+
+Konteks memakai delapan candle H1 tertutup pada cutoff M1 yang sama. Continuation
+berarti H1 dan M15 searah. Reversal M15 berarti M15 melawan bias H1 dan candle
+terakhir M15 menembus rentang tujuh candle sebelumnya dengan penutupan. Kondisi
+lain dengan data H1 yang cukup diberi label transisi. Pemicu entry tetap berasal
+dari M1 setelah setup M5. Statistik simulasi mengelompokkan entry menurut label
+saat sinyal muncul.
+
+
+Jalur selektif menerima continuation H1/M15, pullback M5, dan pemicu M1
+breakout atau sweep-reclaim dengan penutupan kuat. Estimasi biaya, R:R,
+risiko lot minimum, dan margin tetap diperiksa. Reversal dan transisi masih
+tampil pada hasil pembanding. Jalur selektif ini memakai simulasi next-open,
+tanpa menulis intent EA.
+
+### Detail setup awal dan scalping
+
+Kedua metode ditampilkan berurutan di bagian atas dashboard. Setup awal
+menampilkan pemeriksaan aktual BTCUSD/XAUUSD dari data MT5, termasuk
+zona, invalidasi, setup M5, pemicu M1, dan target/lot jika rencana tersedia.
+Rencana riset bisa memuat 1–3 target, tetapi pilot diagnostik yang ada
+menerbitkan satu order dengan alokasi target pertama. Nilai preview per
+simbol tidak menunjukkan order telah terkirim. Scalping BTCUSD menampilkan
+satu posisi simulasi dan satu TP, dengan order MT5 OFF.

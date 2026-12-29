@@ -19,6 +19,8 @@ from dashboard.demo_pilot_status import read_demo_pilot_status
 from dashboard.idle_director import DESTINATIONS, ROLES, choose_break
 from dashboard.multi_source import build_comparison
 from dashboard.m1_scanner import scan_m1
+from dashboard.scalp_research import read_scalp_status
+from dashboard.original_setup import read_original_setups
 from dashboard.source_archive import append_observation
 from dashboard.validation_progress import read_progress
 from dashboard.tailnet_access import PrivateAccess, allowed_origin
@@ -360,6 +362,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, self.server.workspace.bridge_status())
         if self.path == "/api/broker-profile":
             return self._json(200, self.server.workspace.broker_profiles())
+        if self.path == "/api/original-setups":
+            return self._json(200, read_original_setups(self.server.workspace.mt5_files))
+        if self.path == "/api/scalp-research":
+            return self._json(200, read_scalp_status(self.server.workspace.mt5_files))
         if self.path == "/api/demo-pilot":
             try:
                 return self._json(200, self.server.workspace.demo_pilot_status())
