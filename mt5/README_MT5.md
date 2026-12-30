@@ -122,7 +122,9 @@ Ekspor 90 hari juga tersedia, tetapi MT5 menyimpan waktu candle dalam waktu serv
 
 Compile `SniperScalperEA.mq5` in MetaEditor, then attach it to a BTCUSD chart.
 The EA evaluates M5 zones with M1 confirmation and M15/M30/H1 context.
-Candle pattern boxes are shown on M1. The EA runs in signal evaluation mode.
+Candle pattern boxes are shown on M1.
+
+Sniper Scalper 1.05 adds a DEMO-only auto-entry path. Inputs: `InpAutoTradeEnabled=true`, `InpKillSwitch=false`, hard daily net-loss cap `InpDailyLossLimitUSD=10`, per-trade equity cap `InpRiskPerTradePct=10`, allowlisted login `107098587` and server `FBS-Demo`. Each candidate is checked in order: signal bar, auto switch, kill switch, DEMO mode, login/server/USD/BTCUSD allowlist, terminal/account/MQL trade permission, no open position or order, one-entry-per-signal-bar (global variable), daily net loss from account deal history, fresh quote (<=10s), broker spec, spread, stop distance, min-lot cost-aware risk vs remaining daily budget and per-trade cap, net reward vs risk, free margin, FOK availability and `OrderCheck`. A failed check blocks the entry and is logged; any pass sends one market order with broker SL/TP from the nearest opposing zone via `CTrade`. Decisions append to `MQL5/Files/sniper_events.csv`. The panel shows the auto mode and last order status. Algo Trading must be ON in the terminal; set `InpKillSwitch=true` to block new entries. The EA never trades non-DEMO accounts.
 
 With the dashboard pointed at the terminal's `MQL5/Files` directory, open
 **Pemeriksa Entry** to see EA details, account metrics and the filterable

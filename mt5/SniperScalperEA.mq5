@@ -1,17 +1,28 @@
 // M5 zones and closed M1 rejection with M15/M30/H1 context.
 #property copyright "Multi-Market Desk"
-#property version "1.04"
+#property version "1.05"
 #property strict
 
 #include <Canvas/Canvas.mqh>
+#include <Trade/Trade.mqh>
 
-input bool InpShowRecentPatterns=true;
-input int InpPatternOpacity=10;
+input bool   InpShowRecentPatterns=true;
+input int    InpPatternOpacity=10;
+input bool   InpAutoTradeEnabled=true;   // auto entry on DEMO only
+input bool   InpKillSwitch=false;        // true = block new entries
+input double InpDailyLossLimitUSD=10.0;  // hard daily net loss cap
+input double InpRiskPerTradePct=10.0;    // per-trade equity risk cap
+input long   InpAllowedDemoLogin=107098587; // verified FBS-Demo allowlist
+input string InpAllowedDemoServer="FBS-Demo";
 
 const string PREFIX="MM_SNIPER_";
+const long MMS_MAGIC=20261230;
+const double SNIPER_MAX_SPREAD=30.0;
 datetime g_last_signal=0;
 int g_day=-1, g_candidates=0;
 string g_last_setup="—";
+string g_order_status="Menunggu sinyal";
+CTrade g_trade;
 
 struct PatternMark
   {
@@ -208,6 +219,228 @@ void ExportWorkspace()
    FileMove(temp,0,path,FILE_REWRITE);
   }
 
+bool IsDemoAccount()
+  {
+   return AccountInfoInteger(ACCOUNT_TRADE_MODE)==ACCOUNT_TRADE_MODE_DEMO;
+  }
+
+string AutoLabel()
+  {
+   if(!InpAutoTradeEnabled) return "AUTO OFF";
+   if(InpKillSwitch) return "KILL SWITCH";
+   if(!IsDemoAccount()) return "BUKAN DEMO";
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ||
+      !AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) ||
+      !MQLInfoInteger(MQL_TRADE_ALLOWED)) return "ALGO OFF";
+   return "AUTO DEMO";
+  }
+
+bool JournalEvent(const string event_type,const string detail)
+  {
+   string file="sniper_events.csv";
+   int handle=FileOpen(file,FILE_READ|FILE_WRITE|FILE_CSV|FILE_ANSI|FILE_SHARE_READ,',');
+   if(handle==INVALID_HANDLE)
+      handle=FileOpen(file,FILE_WRITE|FILE_CSV|FILE_ANSI,',');
+   if(handle==INVALID_HANDLE)
+     {
+      Print("SniperScalperEA: journal open failed, error ",GetLastError());
+      return false;
+     }
+   if(FileSize(handle)==0)
+      FileWrite(handle,"schema","event_type","utc_epoch","account_login",
+                "server","account_mode","symbol","detail");
+   FileSeek(handle,0,SEEK_END);
+   int mode=(int)AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   string mode_text=mode==ACCOUNT_TRADE_MODE_DEMO?"DEMO"
+                    :(mode==ACCOUNT_TRADE_MODE_REAL?"REAL":"UNKNOWN");
+   FileWrite(handle,"sniper-event-v1",event_type,(long)TimeGMT(),
+             (long)AccountInfoInteger(ACCOUNT_LOGIN),AccountInfoString(ACCOUNT_SERVER),
+             mode_text,_Symbol,detail);
+   FileFlush(handle);
+   FileClose(handle);
+   return true;
+  }
+
+bool DailyNetLoss(double &net)
+  {
+   net=0.0;
+   datetime now=TimeTradeServer();
+   if(now<=0) now=TimeGMT();
+   datetime day_start=StringToTime(TimeToString(now,TIME_DATE));
+   if(day_start<=0 || !HistorySelect(day_start,now)) return false;
+   for(int i=0;i<HistoryDealsTotal();i++)
+     {
+      ulong deal=HistoryDealGetTicket(i);
+      if(deal==0) continue;
+      net+=HistoryDealGetDouble(deal,DEAL_PROFIT)
+           +HistoryDealGetDouble(deal,DEAL_COMMISSION)
+           +HistoryDealGetDouble(deal,DEAL_SWAP)
+           +HistoryDealGetDouble(deal,DEAL_FEE);
+     }
+   return true;
+  }
+
+bool TrySniperEnter(int side,double stop_raw,double target,datetime signal_bar)
+  {
+   string reason="";
+   if(signal_bar<=0) reason="INVALID_SIGNAL_BAR";
+   else if(!InpAutoTradeEnabled) reason="AUTO_OFF";
+   else if(InpKillSwitch) reason="KILL_SWITCH";
+   else if(!IsDemoAccount()) reason="ACCOUNT_NOT_DEMO";
+   else if(InpAllowedDemoLogin<=0 ||
+           AccountInfoInteger(ACCOUNT_LOGIN)!=InpAllowedDemoLogin) reason="ACCOUNT_LOGIN_NOT_ALLOWLISTED";
+   else if(AccountInfoString(ACCOUNT_SERVER)!=InpAllowedDemoServer) reason="SERVER_MISMATCH";
+   else if(AccountInfoString(ACCOUNT_CURRENCY)!="USD") reason="ACCOUNT_CURRENCY_NOT_USD";
+   else if(_Symbol!="BTCUSD") reason="SYMBOL_NOT_ALLOWLISTED";
+   else if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ||
+           !AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) ||
+           !MQLInfoInteger(MQL_TRADE_ALLOWED)) reason="ALGO_TRADING_OR_ACCOUNT_TRADE_DISABLED";
+   else if(PositionsTotal()>0 || OrdersTotal()>0) reason="POSITION_OR_ORDER_EXISTS";
+   else if(side!=1 && side!=-1) reason="BAD_DIRECTION";
+
+   string gv="MM_SNIPER_LAST_BAR_"+_Symbol;
+   if(reason=="" && GlobalVariableCheck(gv) &&
+      (datetime)(long)GlobalVariableGet(gv)>=signal_bar) reason="DUPLICATE_SIGNAL_BAR";
+
+   double net_today=0,daily_left=0;
+   if(reason=="" && !DailyNetLoss(net_today)) reason="DAILY_HISTORY_UNAVAILABLE";
+   if(reason=="" && net_today<=-InpDailyLossLimitUSD) reason="DAILY_LOSS_LIMIT";
+   if(reason=="") daily_left=InpDailyLossLimitUSD-MathMax(0,-net_today);
+
+   MqlTick quote={};
+   datetime server_now=TimeTradeServer();
+   if(reason=="" && (!SymbolInfoTick(_Symbol,quote) || quote.time<=0 ||
+                     server_now<quote.time || server_now-quote.time>10)) reason="STALE_QUOTE";
+   double bid=quote.bid, ask=quote.ask;
+   double point=SymbolInfoDouble(_Symbol,SYMBOL_POINT);
+   double tick=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_SIZE);
+   double tick_value=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_VALUE_LOSS);
+   double vmin=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MIN);
+   double vmax=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_MAX);
+   double vstep=SymbolInfoDouble(_Symbol,SYMBOL_VOLUME_STEP);
+   int stops=(int)SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL);
+   if(reason=="" && (bid<=0 || ask<=bid || point<=0 || tick<=0 || tick_value<=0))
+      reason="INVALID_QUOTE_OR_SPEC";
+   if(reason=="" && ask-bid>SNIPER_MAX_SPREAD) reason="SPREAD_TOO_WIDE";
+   if(reason=="" && (vmin<=0 || vmax<=0 || vstep<=0)) reason="INVALID_VOLUME_SPEC";
+   double lots=vmin;
+   if(reason=="" && (lots<vmin || lots>vmax ||
+                     MathAbs(lots/vstep-MathRound(lots/vstep))>1e-6)) reason="VOLUME_OUTSIDE_BROKER_LIMITS";
+
+   double entry=side==1?ask:bid;
+   double stop=stop_raw, tp=target;
+   if(reason=="")
+     {
+      double spread=ask-bid;
+      if(side==1)
+        {
+         stop=MathFloor(stop/tick)*tick;
+         tp=MathFloor(tp/tick)*tick;
+        }
+      else
+        {
+         stop=MathCeil((stop+spread+tick)/tick)*tick;
+         tp=MathCeil(tp/tick)*tick;
+        }
+      stop=NormalizeDouble(stop,_Digits);
+      tp=NormalizeDouble(tp,_Digits);
+     }
+   if(reason=="" && (entry<=0 || stop<=0 || tp<=0)) reason="INVALID_STOPS";
+   double min_stop=MathMax(tick,stops*point);
+   if(reason=="" && (side*(tp-entry)<=min_stop || side*(entry-stop)<=min_stop))
+      reason="STOPS_TOO_CLOSE_OR_WRONG_SIDE";
+   if(reason=="" && (side==1 ? (stop>=bid-min_stop || tp<=ask+min_stop)
+                             : (stop<=ask+min_stop || tp>=bid-min_stop)))
+      reason="STOPS_OUTSIDE_BROKER_DISTANCE";
+
+   ENUM_ORDER_TYPE order_type=side==1?ORDER_TYPE_BUY:ORDER_TYPE_SELL;
+   double stop_pnl=0,tp_pnl=0,margin=0,risk=0,net_reward=0;
+   if(reason=="" && (!OrderCalcProfit(order_type,_Symbol,lots,entry,stop,stop_pnl) || stop_pnl>=0))
+      reason="STOP_RISK_CALC_FAILED";
+   if(reason=="")
+     {
+      double cost=2*(ask-bid)*tick_value/tick*lots;
+      risk=-stop_pnl+cost;
+      double equity=AccountInfoDouble(ACCOUNT_EQUITY);
+      double per_trade_cap=equity*InpRiskPerTradePct/100.0;
+      if(!MathIsValidNumber(risk) || risk<=0) reason="INVALID_RISK_CALC";
+      else if(equity<=0 || per_trade_cap<=0) reason="ACCOUNT_EQUITY_INVALID";
+      else if(risk>daily_left) reason="DAILY_LOSS_BUDGET";
+      else if(risk>per_trade_cap) reason="RISK_OVER_PER_TRADE_CAP";
+      else if(!OrderCalcProfit(order_type,_Symbol,lots,entry,tp,tp_pnl) ||
+              !MathIsValidNumber(tp_pnl) || tp_pnl<=0) reason="NO_VALID_TP";
+      else
+        {
+         net_reward=tp_pnl-cost;
+         if(net_reward<risk) reason="NET_REWARD_TOO_LOW";
+        }
+     }
+   if(reason=="" && (!OrderCalcMargin(order_type,_Symbol,lots,entry,margin) ||
+                     margin<=0 || margin>AccountInfoDouble(ACCOUNT_MARGIN_FREE)))
+      reason="MARGIN_PREFLIGHT_FAILED";
+   if(reason=="" && (SymbolInfoInteger(_Symbol,SYMBOL_FILLING_MODE)&SYMBOL_FILLING_FOK)==0)
+      reason="FILL_FOK_UNAVAILABLE";
+
+   MqlTradeRequest request={};
+   MqlTradeCheckResult check={};
+   if(reason=="")
+     {
+      request.action=TRADE_ACTION_DEAL;
+      request.symbol=_Symbol;
+      request.type=order_type;
+      request.type_filling=ORDER_FILLING_FOK;
+      request.volume=lots;
+      request.price=entry;
+      request.sl=stop;
+      request.tp=tp;
+      request.deviation=100;
+      request.magic=MMS_MAGIC;
+      request.comment="MMS:SNIPER";
+      if(!OrderCheck(request,check) || check.retcode!=0) reason="ORDERCHECK_REJECTED";
+     }
+
+   string detail="dir="+IntegerToString(side)+" vol="+DoubleToString(lots,2)+
+                 " entry="+DoubleToString(entry,_Digits)+
+                 " sl="+DoubleToString(stop,_Digits)+
+                 " tp="+DoubleToString(tp,_Digits)+
+                 " risk="+DoubleToString(risk,4);
+   if(reason!="")
+     {
+      g_order_status="Order OFF · "+reason;
+      Print("SniperScalperEA: entry blocked: ",reason," ",detail);
+      JournalEvent("BLOCKED",reason+" "+detail);
+      return false;
+     }
+
+   string detail_full=detail+" reward="+DoubleToString(net_reward,4);
+   if(!JournalEvent("PRE_SUBMIT",detail_full))
+     {
+      g_order_status="Order OFF · JOURNAL_FAILED";
+      return false;
+     }
+   if(GlobalVariableSet(gv,(double)(long)signal_bar)==0)
+     {
+      g_order_status="Order OFF · DUPLICATE_GUARD_FAILED";
+      return false;
+     }
+   GlobalVariablesFlush();
+
+   g_trade.SetExpertMagicNumber(MMS_MAGIC);
+   g_trade.SetDeviationInPoints(100);
+   g_trade.SetTypeFilling(ORDER_FILLING_FOK);
+   bool sent=side==1
+             ? g_trade.Buy(lots,_Symbol,0.0,stop,tp,"MMS:SNIPER")
+             : g_trade.Sell(lots,_Symbol,0.0,stop,tp,"MMS:SNIPER");
+   uint rc=g_trade.ResultRetcode();
+   string desc=g_trade.ResultRetcodeDescription();
+   g_order_status=(sent?"ORDER SENT · ":"ORDER FAILED · ")+IntegerToString((long)rc)+" "+desc;
+   Print("SniperScalperEA: ",sent?"ENTRY_SENT":"ENTRY_FAILED"," ",detail_full,
+         " retcode=",IntegerToString((long)rc)," ",desc);
+   JournalEvent(sent?"REQUEST_ACCEPTED":"REQUEST_REJECTED",
+                detail_full+" retcode="+IntegerToString((long)rc)+" "+desc);
+   return sent;
+  }
+
 void Tile(string key,int x,int y,int width,int height,color fill,color border)
   {
    string name=PREFIX+key;
@@ -227,14 +460,14 @@ void Panel(string trends,string status,string setup)
    g_trends=trends; g_status=status; g_setup=setup;
    const color ink=C'78,54,34', muted=C'111,88,67', border=C'232,213,184';
    const color green=C'34,110,71', red=C'159,57,48';
-   Tile("CARD",12,24,396,273,C'252,246,234',C'173,132,86');
+   Tile("CARD",12,24,396,291,C'252,246,234',C'173,132,86');
    Tile("HEADER",12,24,396,58,C'75,49,31',C'75,49,31');
    Tile("MARKET_TILE",20,90,380,56,C'255,251,243',border);
    Tile("SIGNAL_TILE",20,153,380,69,C'244,230,207',border);
    Tile("ACCOUNT_TILE",20,229,380,60,C'255,251,243',border);
 
    Row("TITLE",32,"Sniper Scalper",C'255,249,234',16);
-   Row("MODE",59,"BTCUSD  /  M5 → M1  /  UJI SINYAL",C'231,199,151');
+   Row("MODE",59,"BTCUSD  /  M5 → M1  /  "+AutoLabel(),C'231,199,151');
    Row("MARKET_TITLE",95,"KONTEKS TREN",muted,8);
    string frames[];
    int frameCount=StringSplit(trends,'/',frames);
@@ -254,6 +487,9 @@ void Panel(string trends,string status,string setup)
    Row("BALANCE",251,StringFormat("Saldo %.2f",AccountInfoDouble(ACCOUNT_BALANCE)),ink,10);
    Row("PNL",251,StringFormat("P/L berjalan %+.2f",pnl),pnl>0?green:pnl<0?red:muted,10,195);
    Row("COUNT",272,StringFormat("Kandidat hari ini: %d  |  Terakhir: %s",g_candidates,g_last_setup),muted);
+   Row("ORDER",296,"Auto: "+g_order_status,
+       StringFind(g_order_status,"ORDER SENT")==0?green:
+       (StringFind(g_order_status,"Order OFF")==0 || StringFind(g_order_status,"ORDER FAILED")==0)?red:muted);
    ChartRedraw();
   }
 
@@ -323,16 +559,16 @@ void Scan()
      { Panel(trends,"Tunggu break M1 · konteks M5 belum searah",setup); return; }
    double edge=side==1?zone.high:zone.low;
    double entry=side==1?quote.ask:quote.bid;
-   if(side*(quote.bid-edge)<=0 || side*(entry-edge)>0.30*atr || quote.ask-quote.bid>30)
+   if(side*(quote.bid-edge)<=0 || side*(entry-edge)>0.30*atr || quote.ask-quote.bid>SNIPER_MAX_SPREAD)
      { Panel(trends,"Tahan · harga atau spread di luar batas",setup); return; }
    double stop=side==1?MathMin(zone.low,m1[0].low):MathMax(zone.high,m1[0].high);
-   double room=DBL_MAX;
+   double room=DBL_MAX, target=0;
    for(int i=0;i<ArraySize(zones);i++)
      {
       if(zones[i].side==side || !ZoneActive(zones[i],m5)) continue;
-      double target=side==1?zones[i].low:zones[i].high;
-      double move=side*(target-entry);
-      if(move>0) room=MathMin(room,move);
+      double zone_target=side==1?zones[i].low:zones[i].high;
+      double move=side*(zone_target-entry);
+      if(move>0 && move<room) { room=move; target=zone_target; }
      }
    double cost=2*(quote.ask-quote.bid);
    if(room==DBL_MAX || room-cost<side*(entry-stop)+cost)
@@ -343,7 +579,8 @@ void Scan()
       g_candidates++;
       MarkPattern(m1[0],m1[1],side,pattern=="Break struktur M1");
       g_last_setup=(side==1?"BUY ":"SELL ")+zone.kind;
-      Print("Sniper candidate: ",setup," entry=",entry," stop_ref=",stop);
+      Print("Sniper candidate: ",setup," entry=",entry," stop_ref=",stop," tp_ref=",target);
+      TrySniperEnter(side,stop,target,m1[0].time);
      }
    Panel(trends,"Kandidat · uji sinyal",setup);
   }
@@ -351,7 +588,12 @@ void Scan()
 int OnInit()
   {
    if(_Symbol!="BTCUSD") return INIT_PARAMETERS_INCORRECT;
+   if(InpDailyLossLimitUSD<=0 || InpRiskPerTradePct<=0 || InpRiskPerTradePct>100)
+      return INIT_PARAMETERS_INCORRECT;
    if(!EventSetTimer(2)) return INIT_FAILED;
+   Print("SniperScalperEA 1.05 auto mode: ",AutoLabel(),
+         " daily_loss_limit_usd=",DoubleToString(InpDailyLossLimitUSD,2),
+         " risk_per_trade_pct=",DoubleToString(InpRiskPerTradePct,2));
    Scan();
    ExportWorkspace();
    if(g_marks[0].start>0) DrawPatternMarks();
