@@ -66,6 +66,7 @@ def build_xau_analysis(mt5_files):
         "market_state": diagnostic["markets_state"],
         "bias": diagnostic["bias"],
         "review": review,
+        "reversal": diagnostic.get("reversal"),
         "reason_labels": [REASONS.get(code, code) for code in review["reason_codes"]],
         "m1_scan": scan_m1(context.frames["1m"]),
         "order_execution": "OFF",

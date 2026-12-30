@@ -125,6 +125,16 @@ terbaru dapat tersaring oleh perkiraan spread, slippage, komisi, jarak stop/targ
 risiko lot minimum, atau margin. Ambang awal riset R:R setelah estimasi biaya
 adalah 1,25. Kandidat tampil di `/api/scalp-research` dan dasbor dengan order OFF.
 
+Jalur riset S/R tambahan berjalan terpisah dan tidak mengubah continuation di atas.
+Zona diambil dari swing M15 yang masih aktif; M1 harus tertutup dengan hammer /
+engulfing bullish di support atau shooting-star / engulfing bearish di resistance,
+lalu close harus merebut kembali sisi zona. Doji menjadi setup tertunda: candle M1
+berikutnya wajib menutup melewati high doji untuk long atau low doji untuk short,
+tetap di zona yang sesuai. Target mengacu ke zona lawan berikutnya,
+SL berada di luar zona dengan buffer M1. Jalur menampilkan replay terpisah dan tetap
+`execution=OFF`; angka OHLC replay bukan hasil fill broker dan belum menjadi strategi
+DEMO yang diterima.
+
 Simulasi exit memakai pembukaan candle M1 berikutnya sebagai perkiraan entry dan
 spread dari candle sinyal yang sudah tutup. SL mengikuti ekstrem rentang M1.
 TP tunggal memakai 1,25R bersih selama masih dalam ruang menuju target struktur

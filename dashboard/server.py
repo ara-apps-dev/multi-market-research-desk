@@ -21,6 +21,7 @@ from dashboard.multi_source import build_comparison
 from dashboard.m1_scanner import scan_m1
 from dashboard.scalp_research import read_scalp_status
 from dashboard.original_setup import read_original_setups
+from dashboard.qwen_review import ProactiveReview
 from dashboard.source_archive import append_observation
 from dashboard.validation_progress import read_progress
 from dashboard.tailnet_access import PrivateAccess, allowed_origin
@@ -42,6 +43,43 @@ STATIC = {
     "/office-poses.png": ("assets/office_directional_poses.png", "image/png"),
     "/office-snacks.png": ("assets/office_snack_sprite_sheet.png", "image/png"),
 }
+def read_sniper_workspace(files):
+    import csv
+    import math
+    import time
+
+    empty = {"available": False, "orders": []}
+    if files is None:
+        return empty
+    try:
+        with (Path(files) / "sniper_workspace.csv").open(encoding="utf-8", newline="") as stream:
+            rows = csv.reader(stream)
+            schema, _stamp, currency, balance, equity, pnl, trends, status, setup, count = next(rows)
+            if schema != "sniper-v1":
+                return empty
+            # MT5 writes datetime fields as terminal-local text. Use the
+            # opened file's modification time to check freshness without
+            # guessing the broker or terminal timezone.
+            import os
+            written_at = os.fstat(stream.fileno()).st_mtime
+            if not 0 <= time.time() - written_at <= 20:
+                return empty
+            orders = []
+            for kind, ticket, pair, side, lots, price, sl, tp, profit in rows:
+                if kind not in {"position", "pending"} or not ticket.isdecimal():
+                    return empty
+                orders.append(dict(kind=kind, ticket=ticket, pair=pair, side=side,
+                                   lots=lots, price=price, sl=sl, tp=tp, profit=profit))
+        amounts = [float(value) for value in (balance, equity, pnl)]
+        if not all(math.isfinite(value) for value in amounts):
+            return empty
+        return dict(available=True, currency=currency, balance=amounts[0], equity=amounts[1],
+                    pnl=amounts[2], trends=trends, status=status, setup=setup,
+                    count=int(count), orders=orders)
+    except (OSError, ValueError, StopIteration, csv.Error):
+        return empty
+
+
 DEFAULT_SYMBOL = "BTC/USD"
 MAX_BODY = 8192
 
@@ -75,6 +113,7 @@ class Workspace:
         self._xau_analysis_at = 0.0
         self._source_archive = ROOT.parent / "data" / "research" / "multi_source_observations.sqlite"
         self._idle_model = LocalOllama(model.model, port=model.port, timeout=6)
+        self.proactive_review = ProactiveReview(model)
         self._idle_plan_lock = Lock()
         self._idle_plan_refreshing = False
         self._idle_plan_at = 0.0
@@ -135,6 +174,7 @@ class Workspace:
                     "closes": context.frames["1m"][["timestamp", "close"]]
                     .tail(90).values.tolist(),
                     "review": review,
+                    "reversal": diagnostic.get("reversal"),
                     "reason_labels": [
                         REASONS.get(code, code) for code in review["reason_codes"]
                     ],
@@ -148,7 +188,7 @@ class Workspace:
                     self.publisher.publish(self._cached_analysis, {
                         "M1 Microstructure": self._snapshot["m1_scan"]["summary"],
                         "M1 Signs / 60": str(self._snapshot["m1_scan"].get("events_60", 0)),
-                    })
+                    }, entry_review=self._snapshot["review"])
                 except (OSError, ValueError) as exc:
                     self.publisher.fail(str(exc))
             return self._snapshot
@@ -214,7 +254,7 @@ class Workspace:
                     self.xau_publisher.publish(self._xau_analysis, {
                         "M1 Microstructure": self._xau_payload["m1_scan"]["summary"],
                         "M1 Signs / 60": str(self._xau_payload["m1_scan"].get("events_60", 0)),
-                    })
+                    }, entry_review=self._xau_payload["review"])
                 except (OSError, ValueError) as exc:
                     self.xau_publisher.fail(str(exc))
             return dict(self._xau_payload)
@@ -285,6 +325,14 @@ class Workspace:
         return state
 
     def answer(self, question, symbol=DEFAULT_SYMBOL):
+        if "sniper" in question.casefold():
+            if symbol != DEFAULT_SYMBOL:
+                return {"answer": "Sniper Scalper belum tersedia untuk " + symbol + ".",
+                        "order_execution": "OFF"}
+            status = read_sniper_workspace(self.mt5_files)
+            answer = (" ".join((status["status"], status["setup"], status["trends"]))
+                      if status["available"] else "Snapshot EA Sniper belum tersedia atau sudah basi.")
+            return {"answer": answer, "order_execution": "OFF"}
         if not self._question_lock.acquire(blocking=False):
             raise WorkspaceBusy("Qwen sedang menjawab pertanyaan lain.")
         try:
@@ -312,6 +360,23 @@ class Workspace:
             }
         finally:
             self._question_lock.release()
+
+    def refresh_proactive_reviews(self, stop):
+        feeds = [(self.symbol, self.snapshot)]
+        if self.mt5_files is not None:
+            feeds.append(("XAU/USD", self.xau_analysis))
+        for symbol, fetch in feeds:
+            if stop.is_set():
+                break
+            try:
+                snapshot = fetch()
+                if self._question_lock.acquire(blocking=False):
+                    try:
+                        self.proactive_review.refresh(symbol, snapshot)
+                    finally:
+                        self._question_lock.release()
+            except (RuntimeError, ValueError, OSError, KeyError, TypeError):
+                self.proactive_review.missing(symbol)
 
 
 class WorkspaceBusy(Exception):
@@ -358,12 +423,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, self.server.workspace.activity())
         if self.path == "/api/runtime":
             return self._json(200, self.server.workspace.runtime())
+        if self.path == "/api/qwen-review":
+            return self._json(200, self.server.workspace.proactive_review.status())
         if self.path == "/api/mt5":
             return self._json(200, self.server.workspace.bridge_status())
         if self.path == "/api/broker-profile":
             return self._json(200, self.server.workspace.broker_profiles())
         if self.path == "/api/original-setups":
             return self._json(200, read_original_setups(self.server.workspace.mt5_files))
+        if self.path == "/api/sniper-workspace":
+            return self._json(200, read_sniper_workspace(self.server.workspace.mt5_files))
         if self.path == "/api/scalp-research":
             return self._json(200, read_scalp_status(self.server.workspace.mt5_files))
         if self.path == "/api/demo-pilot":
@@ -463,6 +532,13 @@ def publish_loop(workspace, stop):
         stop.wait(max(1, 60 - (time.time() - 9) % 60))
 
 
+def review_loop(workspace, stop):
+    """Run one bounded review cycle independently of the browser and bridge."""
+    while not stop.is_set():
+        workspace.refresh_proactive_reviews(stop)
+        stop.wait(max(1, 60 - (time.time() - 15) % 60))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
@@ -481,6 +557,7 @@ def main():
         print(f"Multi-Market Desk: http://127.0.0.1:{server.server_port}/", flush=True)
         if publisher:
             Thread(target=publish_loop, args=(workspace, stop), daemon=True).start()
+        Thread(target=review_loop, args=(workspace, stop), daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:

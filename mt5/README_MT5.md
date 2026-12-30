@@ -118,8 +118,12 @@ remain required.
 Ekspor 90 hari juga tersedia, tetapi MT5 menyimpan waktu candle dalam waktu server broker. Dataset 90 hari ini mencakup perpindahan DST Eropa; konversi offset historis harus diverifikasi sebelum dipakai untuk replay UTC. Ekspor 30 hari saat ini tidak melintasi transisi DST terakhir dan menjadi langkah historis pertama.
 
 
-### DEMO diagnostic pilot (currently inactive)
+### Sniper Scalper
 
-The read-only `ResearchFeedExporter` v1.30 must be removed and reattached on BTCUSD and XAUUSD charts so fresh profile CSVs include the local account allowlist field. The local intent publisher and post-close journal LaunchAgents are already running. One `DemoPilotEA` instance is installed; keep it attached to BTCUSD only if reviewing its Experts/Journal output. It can read an intent for either allowed symbol.
+Compile `SniperScalperEA.mq5` in MetaEditor, then attach it to a BTCUSD chart.
+The EA evaluates M5 zones with M1 confirmation and M15/M30/H1 context.
+Candle pattern boxes are shown on M1. The EA runs in signal evaluation mode.
 
-The EA defaults are intentionally locked: `InpDemoExecutionEnabled=false`, `InpKillSwitchActive=true`, and `MQL5/Files/demo_pilot_activation.csv` has `enabled=0`. Do not change these to start execution until the fresh profile, current intent, costs, and risk preflight have been reviewed. Its journal is `MQL5/Files/demo_pilot_events.csv`; local Qwen annotations are stored separately in `data/demo_pilot_journal.sqlite3`. The pilot never has a REAL-account route.
+With the dashboard pointed at the terminal's `MQL5/Files` directory, open
+**Pemeriksa Entry** to see EA details, account metrics and the filterable
+positions and pending orders list.

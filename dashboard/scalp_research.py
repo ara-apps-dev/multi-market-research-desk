@@ -1,4 +1,4 @@
-"""Separate, read-only BTCUSD continuation scalp on exported MT5 candles."""
+"""Separate, read-only BTCUSD continuation and S/R candle scalping research."""
 
 from bisect import bisect_right
 from datetime import datetime, timezone
@@ -17,6 +17,9 @@ H1_WINDOW = 8
 HISTORY_WINDOW = 60
 DAILY_WINDOW = 24 * 60
 NET_RR_MIN = 1.25
+SNR_ZONE_LOOKBACK = 48
+SNR_ZONE_HALF_ATR = 0.10
+SNR_M1_ATR_BARS = 14
 PROFILE = Path(__file__).resolve().parent.parent / "config" / "mt5_demo_profile.json"
 
 
@@ -189,6 +192,143 @@ def _evaluate_selective(pattern, quote, profile, *, reference_bid=None):
     return _evaluate_cost(pattern, quote, profile, reference_bid=reference_bid)
 
 
+def _snr_candle(previous, last):
+    """Closed M1 rejection candles used only by the separate S/R research path."""
+    body = abs(last["close"] - last["open"])
+    span = last["high"] - last["low"]
+    if span <= 0 or body <= 0:
+        return None
+    upper_wick = last["high"] - max(last["open"], last["close"])
+    lower_wick = min(last["open"], last["close"]) - last["low"]
+    bullish_engulf = (previous["close"] < previous["open"] and last["close"] > last["open"]
+                      and last["open"] <= previous["close"] and last["close"] >= previous["open"])
+    bearish_engulf = (previous["close"] > previous["open"] and last["close"] < last["open"]
+                      and last["open"] >= previous["close"] and last["close"] <= previous["open"])
+    hammer = (last["close"] > last["open"] and lower_wick >= 2 * body
+              and upper_wick <= body and last["close"] >= last["low"] + 0.65 * span)
+    shooting_star = (last["close"] < last["open"] and upper_wick >= 2 * body
+                     and lower_wick <= body and last["close"] <= last["low"] + 0.35 * span)
+    if bullish_engulf:
+        return "BULLISH_ENGULFING"
+    if hammer:
+        return "HAMMER_REJECTION"
+    if bearish_engulf:
+        return "BEARISH_ENGULFING"
+    if shooting_star:
+        return "SHOOTING_STAR_REJECTION"
+    return None
+
+
+def _snr_levels(m15):
+    """Confirmed M15 swing levels, clustered into simple support/resistance bands."""
+    if len(m15) < 9:
+        return [], None
+    tail = m15[-SNR_ZONE_LOOKBACK:]
+    ranges = [bar["high"] - bar["low"] for bar in tail[-SNR_M1_ATR_BARS:]]
+    atr = sum(ranges) / len(ranges) if ranges else 0.0
+    if atr <= 0:
+        return [], None
+    lows, highs = [], []
+    for i in range(2, len(tail) - 2):
+        row = tail[i]
+        before, after = tail[i - 2:i], tail[i + 1:i + 3]
+        if row["low"] <= min(x["low"] for x in before + after):
+            lows.append((row["low"], i))
+        if row["high"] >= max(x["high"] for x in before + after):
+            highs.append((row["high"], i))
+
+    levels = []
+    half = max(atr * SNR_ZONE_HALF_ATR, atr * 0.05)
+    for side, pivots in (("SUPPORT", lows), ("RESISTANCE", highs)):
+        groups = []
+        for price, index in sorted(pivots):
+            group = next((g for g in groups if abs(price - g["price"]) <= atr * 0.25), None)
+            if group is None:
+                groups.append({"side": side, "prices": [price], "indices": [index], "price": price})
+            else:
+                group["prices"].append(price)
+                group["indices"].append(index)
+                group["price"] = sum(group["prices"]) / len(group["prices"])
+        for group in groups:
+            center = group["price"]
+            later = tail[group["indices"][-1] + 1:]
+            broken = any((bar["close"] < center - 0.2 * atr if side == "SUPPORT"
+                          else bar["close"] > center + 0.2 * atr) for bar in later)
+            if not broken:
+                levels.append({"side": side, "price": center, "lower": center - half,
+                               "upper": center + half, "touches": len(group["prices"])})
+    return levels, atr
+
+
+def _snr_pattern(frames, closes, cutoff):
+    """S/R touch + closed M1 rejection candle; never uses the forming candle."""
+    m1_times, m15_times = closes["M1"], closes["M15"]
+    end = bisect_right(m1_times, cutoff)
+    m15_end = bisect_right(m15_times, cutoff)
+    if end < 20 or m1_times[end - 1] != cutoff // 60 * 60:
+        return {"state": "DATA_WAIT", "reason": "Menunggu 20 candle M1 tertutup dan berurutan."}
+    bars = frames["M1"][end - 20:end]
+    if any(b["open_epoch"] != a["open_epoch"] + 60 for a, b in zip(bars, bars[1:])):
+        return {"state": "DATA_WAIT", "reason": "Ada gap pada candle M1 untuk pola S/R."}
+    if m15_end < 9:
+        return {"state": "DATA_WAIT", "reason": "Data M15 belum cukup untuk membentuk zona S/R."}
+    m15 = frames["M15"][max(0, m15_end - SNR_ZONE_LOOKBACK):m15_end]
+    levels, atr15 = _snr_levels(m15)
+    if not levels:
+        return {"state": "WAIT", "reason": "Belum ada swing M15 yang membentuk zona support/resistance aktif."}
+    previous, last = bars[-2:]
+    candle = _snr_candle(previous, last)
+    previous_span = previous["high"] - previous["low"]
+    previous_body = abs(previous["close"] - previous["open"])
+    is_doji = previous_span > 0 and previous_body <= 0.12 * previous_span
+    if is_doji and last["close"] > previous["high"] and last["close"] > last["open"]:
+        candle = "DOJI_BULLISH_FOLLOW_THROUGH"
+    elif is_doji and last["close"] < previous["low"] and last["close"] < last["open"]:
+        candle = "DOJI_BEARISH_FOLLOW_THROUGH"
+    if candle is None:
+        return {"state": "WAIT", "reason": "Tunggu rejection / engulfing, atau candle M1 setelah doji menutup melewati high/low doji di zona S/R."}
+    atr1 = sum(bar["high"] - bar["low"] for bar in bars[-SNR_M1_ATR_BARS:]) / SNR_M1_ATR_BARS
+    touch_bar = previous if candle.startswith("DOJI_") else last
+    candidates = []
+    for zone in levels:
+        if zone["side"] == "SUPPORT" and candle in (
+            "BULLISH_ENGULFING", "HAMMER_REJECTION", "DOJI_BULLISH_FOLLOW_THROUGH"
+        ):
+            touched = touch_bar["low"] <= zone["upper"] and touch_bar["low"] >= zone["lower"] - 0.15 * atr15
+            reclaimed = last["close"] > zone["upper"]
+            if touched and reclaimed:
+                targets = [z["lower"] for z in levels if z["side"] == "RESISTANCE" and z["lower"] > last["close"]]
+                if targets:
+                    candidates.append((abs(last["close"] - zone["price"]), zone, min(targets), "LONG"))
+        elif zone["side"] == "RESISTANCE" and candle in (
+            "BEARISH_ENGULFING", "SHOOTING_STAR_REJECTION", "DOJI_BEARISH_FOLLOW_THROUGH"
+        ):
+            touched = touch_bar["high"] >= zone["lower"] and touch_bar["high"] <= zone["upper"] + 0.15 * atr15
+            rejected = last["close"] < zone["lower"]
+            if touched and rejected:
+                targets = [z["upper"] for z in levels if z["side"] == "SUPPORT" and z["upper"] < last["close"]]
+                if targets:
+                    candidates.append((abs(last["close"] - zone["price"]), zone, max(targets), "SHORT"))
+    if not candidates:
+        return {"state": "WAIT", "candle_pattern": candle,
+                "reason": "Pola candle ada, tetapi belum menolak zona S/R M15 dengan penutupan M1."}
+    _, zone, target, direction = min(candidates, key=lambda item: item[0])
+    buffer = max(0.10 * atr1, 0.02 * atr15)
+    stop = zone["lower"] - buffer if direction == "LONG" else zone["upper"] + buffer
+    return {"state": "PATTERN", "direction": direction, "candle_pattern": candle,
+            "zone_type": zone["side"], "zone_lower": zone["lower"], "zone_upper": zone["upper"],
+            "zone_touches": zone["touches"], "reference_stop": stop,
+            "reference_target": target, "trigger_close": last["close"],
+            "market_context": "SNR_REJECTION", "candle_closed_utc": _utc(cutoff)}
+
+
+def _evaluate_snr_cost(pattern, quote, profile, *, reference_bid=None):
+    result = _evaluate_cost(pattern, quote, profile, reference_bid=reference_bid)
+    if result["state"] == "CANDIDATE":
+        result["reason"] = "Retest S/R dan pola candle M1 lolos estimasi biaya untuk riset simulasi; order OFF."
+    return result
+
+
 def evaluate_scalp(history, quote, profile, now):
     frames, closes = _prepare(history, now)
     cutoff = now // 60 * 60
@@ -216,11 +356,28 @@ def evaluate_scalp(history, quote, profile, now):
         "baseline_wide_spread": replay(replay_bars, results, quote, profile, _evaluate_cost, spread_multiplier=2),
         "strong_close_wide_spread": replay(replay_bars, confirmed, quote, profile, _evaluate_cost, spread_multiplier=2),
     }
+    snr_results = {
+        stamp: _snr_pattern(frames, closes, stamp)
+        for stamp in closes["M1"] if cutoff - DAILY_WINDOW * 60 < stamp <= cutoff
+    }
+    snr_current = snr_results.get(cutoff) or _snr_pattern(frames, closes, cutoff)
+    snr_replay_bars = [bar for bar in replay_bars if bar["open_epoch"] in snr_results]
+    daily["snr_replay"] = replay(snr_replay_bars, snr_results, quote, profile, _evaluate_snr_cost)
+    if snr_current.get("state") == "PATTERN":
+        snr_current = snr_current | _evaluate_snr_cost(snr_current, quote, profile)
+    else:
+        snr_current = snr_current | {"net_rr": None, "plan": None}
     if result["state"] == "PATTERN":
         result = result | _evaluate_selective(result, quote, profile)
     return {"symbol": SYMBOL, "method": "M15_M5_M1_PULLBACK", "context_timeframe": "H1", "execution": "OFF",
             "asof_utc": _utc(cutoff), "sample_bars": len(sample),
-            "patterns_60": sum(item["state"] == "PATTERN" for item in sample), "daily": daily} | result
+            "patterns_60": sum(item["state"] == "PATTERN" for item in sample),
+            "state": result.get("state", "WAIT"), "h1_bias": result.get("h1_bias"),
+            "market_context": result.get("market_context"), "m15_bias": result.get("m15_bias"),
+            "m5_setup": result.get("m5_setup"), "m1_trigger": result.get("m1_trigger"),
+            "direction": result.get("direction"), "net_rr": result.get("net_rr"),
+            "plan": result.get("plan"), "reason": result.get("reason", "Menunggu setup."),
+            "daily": daily, "snr_scalp": snr_current}
 
 
 def read_scalp_status(mt5_files):

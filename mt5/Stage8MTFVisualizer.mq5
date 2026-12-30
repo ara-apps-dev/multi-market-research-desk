@@ -14,10 +14,11 @@
 //| Indikator hanya membaca file teks dan menggambar objek chart.     |
 //+------------------------------------------------------------------+
 #property copyright   "Multi-Market Research Desk - Stage 8 (research only)"
-#property version     "1.00"
+#property version     "1.40"
 #property description "Stage 8 MTF visualizer: AOI/struktur/state dari file bridge. Tanpa order."
 #property indicator_chart_window
 #property indicator_plots 0
+#include <Canvas/Canvas.mqh>
 
 //--- input ---------------------------------------------------------
 input string InpBridgeFile      = "";       // kosong: pilih bridge sesuai simbol chart
@@ -51,6 +52,18 @@ input bool   InpShowAgenda      = true;  // show upcoming events from stage9_age
 input int    InpMaxVisibleZones = 6;     // maximum zones in clean mode
 input int    InpZoneForwardBars = 120;   // extend mapped zones into visible future chart space
 input double InpChartShiftPercent = 25.0;// reserve chart space so future zone extensions are visible
+input bool   InpScalpZones       = true;  // S/R dari swing M15 broker
+input bool   InpScalpCandles     = true;  // pola candle M1 tertutup
+input bool   InpScalpSweeps      = true;  // sweep dan reclaim rentang M1
+input bool   InpShowM5Watch      = true;  // highlight zona M5 yang dipilih review
+input bool   InpShowReversalWatch = true;  // bukti reversal dan level referensi H1
+enum ResearchPlanLayer
+  {
+   PLAN_LAYER_OFF,       // Sembunyikan garis rencana
+   PLAN_LAYER_MTF,       // Rencana utama MTF
+   PLAN_LAYER_SCALP_SNR  // Rencana scalp S/R BTCUSD
+  };
+input ResearchPlanLayer InpResearchPlanLayer = PLAN_LAYER_MTF;
 
 //--- data ----------------------------------------------------------
 struct ZoneRow
@@ -108,6 +121,22 @@ double g_originalChartShiftSize = 10.0;
 bool   g_chartShiftAdjusted = false;
 
 #define S8_PREFIX "S8_"
+#define SCALP_PREFIX "S8_SCALP_"
+datetime g_scalpM1Open = 0;
+bool g_scalpReady = false;
+CCanvas g_watchCanvas;
+string g_watchState = "";
+string g_watchRendered = "";
+string g_watchDirection = "";
+double g_watchLow = 0.0, g_watchHigh = 0.0;
+datetime g_watchFreshUntil = 0, g_watchExpires = 0, g_watchTriggerExpires = 0;
+string g_planStatus = "", g_planRendered = "";
+datetime g_planExpires = 0;
+double g_planEntry = 0.0, g_planStop = 0.0, g_planTargets[3];
+int g_reversalTier = 0;
+datetime g_reversalFreshUntil = 0;
+double g_reversalConfirm = 0.0, g_reversalBoundary = 0.0;
+string g_reversalDirection = "", g_reversalEvidence = "", g_reversalRendered = "";
 
 //+------------------------------------------------------------------+
 //| Init / deinit                                                    |
@@ -135,6 +164,7 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   g_watchCanvas.Destroy();
    DeleteStageObjects();
    Comment("");
    if(g_chartShiftAdjusted)
@@ -155,6 +185,7 @@ int OnCalculate(const int rates_total,
                 const long &volume[],
                 const int &spread[])
   {
+   RefreshScalpOverlay(false);
    return(rates_total);   // indikator visual, tidak menghitung buffer
   }
 
@@ -181,14 +212,16 @@ void OnTimer()
    if(mtime < 0 || mtime != g_lastMtime)
      {
       g_lastMtime = mtime;
-      if(LoadBridge())
-        {
-         RedrawAll();
-         return;
-        }
-     }
-   if(agendaChanged && InpShowPanel)
+      LoadBridge();
       RedrawAll();
+      return;
+     }
+   if((agendaChanged && InpShowPanel) || (InpShowM5Watch && g_watchRendered != M5WatchState()) ||
+      (InpResearchPlanLayer != PLAN_LAYER_OFF && g_planRendered != ResearchPlanState()) ||
+      (InpShowReversalWatch && g_reversalRendered != ReversalWatchState()))
+      RedrawAll();
+   else if(!g_scalpReady)
+      RefreshScalpOverlay(true);
   }
 
 //+------------------------------------------------------------------+
@@ -201,6 +234,24 @@ void ResetData()
    ArrayResize(g_swings, 0);
    ArrayResize(g_panelKeys, 0);
    ArrayResize(g_panelVals, 0);
+   g_watchState = "";
+   g_watchDirection = "";
+   g_watchLow = 0.0;
+   g_watchHigh = 0.0;
+   g_watchFreshUntil = 0;
+   g_watchExpires = 0;
+   g_watchTriggerExpires = 0;
+   g_planStatus = "";
+   g_planExpires = 0;
+   g_planEntry = 0.0;
+   g_planStop = 0.0;
+   ArrayInitialize(g_planTargets, 0.0);
+   g_reversalTier = 0;
+   g_reversalFreshUntil = 0;
+   g_reversalConfirm = 0.0;
+   g_reversalBoundary = 0.0;
+   g_reversalDirection = "";
+   g_reversalEvidence = "";
    g_lastError = "";
   }
 
@@ -251,6 +302,36 @@ bool LoadBridge()
          else if(parts[1] == "prev_state") g_prevState = JoinFrom(parts, 2);
          else if(parts[1] == "direction")  g_direction = JoinFrom(parts, 2);
          else if(parts[1] == "reason")     g_reason    = JoinFrom(parts, 2);
+        }
+      else if(section == "watch_m5" && count == 8)
+        {
+         g_watchState = parts[1];
+         g_watchDirection = parts[2];
+         g_watchLow = StringToDouble(parts[3]);
+         g_watchHigh = StringToDouble(parts[4]);
+         g_watchFreshUntil = (datetime)StringToInteger(parts[5]);
+         g_watchExpires = (datetime)StringToInteger(parts[6]);
+         g_watchTriggerExpires = (datetime)StringToInteger(parts[7]);
+        }
+      else if(section == "plan_levels" && count == 9 &&
+              ((InpResearchPlanLayer == PLAN_LAYER_MTF && parts[1] == "MTF") ||
+               (InpResearchPlanLayer == PLAN_LAYER_SCALP_SNR && parts[1] == "SNR")))
+        {
+         g_planStatus = parts[2];
+         g_planExpires = (datetime)StringToInteger(parts[3]);
+         g_planEntry = StringToDouble(parts[4]);
+         g_planStop = StringToDouble(parts[5]);
+         for(int i = 0; i < 3; i++)
+            g_planTargets[i] = StringToDouble(parts[6 + i]);
+        }
+      else if(section == "reversal_watch" && count == 7)
+        {
+         g_reversalTier = (int)StringToInteger(parts[1]);
+         g_reversalDirection = parts[2];
+         g_reversalConfirm = StringToDouble(parts[3]);
+         g_reversalBoundary = StringToDouble(parts[4]);
+         g_reversalFreshUntil = (datetime)StringToInteger(parts[5]);
+         g_reversalEvidence = parts[6];
         }
       else if(section == "panel" && count >= 3)
         {
@@ -425,6 +506,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
 
 void RedrawAll()
   {
+   g_watchCanvas.Destroy();
    DeleteStageObjects();
    if(!InpShowPanel || g_lastError != "")
       ChartComment();
@@ -441,6 +523,13 @@ void RedrawAll()
       DrawTrendlines();
    if(InpShowInvalidation && g_invalidationPrice > 0.0)
       DrawInvalidation();
+   RefreshScalpOverlay(true);
+   if(InpShowM5Watch)
+      DrawM5Watch();
+   if(InpResearchPlanLayer != PLAN_LAYER_OFF)
+      DrawResearchPlan();
+   if(InpShowReversalWatch)
+      DrawReversalWatch();
    if(InpShowPanel)
       DrawPanel();
 
@@ -635,6 +724,254 @@ void ChartComment()
    Comment(head + "\n" + body);
   }
 
+bool BridgeMatchesChart()
+  {
+   string expected = g_symbol;
+   StringToUpper(expected);
+   StringReplace(expected, "/", "");
+   string chartSymbol = _Symbol;
+   StringToUpper(chartSymbol);
+   return expected == chartSymbol;
+  }
+
+string M5WatchState()
+  {
+   if(g_watchState == "" || g_lastError != "")
+      return "NO_DATA";
+   if(!BridgeMatchesChart())
+      return "SYMBOL_MISMATCH";
+   datetime now = TimeGMT();
+   if(now >= g_watchFreshUntil)
+      return "STALE";
+   if(g_watchExpires > 0 && now >= g_watchExpires)
+      return "EXPIRED";
+   if(g_watchState == "CANDIDATE" && g_watchTriggerExpires > 0 && now >= g_watchTriggerExpires)
+      return "WAIT_M1";
+   return g_watchState;
+  }
+
+string ResearchPlanState()
+  {
+   if(g_lastError != "" || g_planStatus == "")
+      return "NO_DATA";
+   if(!BridgeMatchesChart())
+      return "SYMBOL_MISMATCH";
+   if(g_planStatus != "READY")
+      return g_planStatus;
+   if(TimeGMT() >= g_planExpires)
+      return "EXPIRED";
+   if(InpResearchPlanLayer == PLAN_LAYER_MTF && M5WatchState() != "CANDIDATE")
+      return M5WatchState();
+   bool buy = g_planStop < g_planEntry;
+   if(g_planEntry <= 0.0 || g_planStop <= 0.0 || g_planEntry == g_planStop ||
+      g_planTargets[0] <= 0.0)
+      return "NO_PLAN";
+   double previous = g_planEntry;
+   for(int i = 0; i < 3 && g_planTargets[i] > 0.0; i++)
+     {
+      if((buy && g_planTargets[i] <= previous) || (!buy && g_planTargets[i] >= previous))
+         return "NO_PLAN";
+      previous = g_planTargets[i];
+     }
+   return "READY";
+  }
+
+string ResearchPlanLabel(const string state)
+  {
+   if(state == "READY") return "Entry / SL / TP referensi";
+   if(state == "NO_CANDIDATE" || state == "WAIT") return "Menunggu kandidat";
+   if(state == "PROFILE") return "Profil broker belum valid";
+   if(state == "COST" || state == "COST_WAIT") return "Biaya belum terverifikasi";
+   if(state == "MIN_VOLUME_EXCEEDS_RISK_OR_MARGIN") return "Lot minimum melebihi risiko atau margin";
+   if(state == "NO_STRUCTURAL_TARGET") return "Target struktur belum tersedia";
+   if(state == "NET_RR_BELOW_ONE_AT_FIRST_TARGET") return "R:R bersih TP1 di bawah 1";
+   if(state == "BROKER_STOP_DISTANCE" || state == "BROKER_TARGET_DISTANCE") return "Level terlalu dekat untuk broker";
+   if(state == "FILTERED") return "Rencana tidak lolos filter";
+   if(state == "DATA_WAIT") return "Data candle belum cukup";
+   if(state == "EXPIRED") return "Rencana kedaluwarsa";
+   if(state == "NO_DATA") return InpResearchPlanLayer == PLAN_LAYER_SCALP_SNR && _Symbol != "BTCUSD" ?
+                                 "Scalp S/R tersedia untuk BTCUSD" : "Menunggu data rencana";
+   if(state == "WAIT_M1" || state == "STALE" || state == "SYMBOL_MISMATCH") return M5WatchLabel(state);
+   return "Belum ada rencana yang valid";
+  }
+
+void DrawResearchLevel(const string tag, const double level, const datetime start,
+                       const datetime end, const color tint, string context = "")
+  {
+   string id = S8_PREFIX + "PLAN_" + tag;
+   string text = tag + " " + DoubleToString(level, _Digits);
+   string mtfSource = g_symbol == "BTC/USD" ? "BTC/USD Kraken spot" : "XAU/USD broker MT5";
+   if(context == "")
+      context = "Rencana riset " + (InpResearchPlanLayer == PLAN_LAYER_MTF ? mtfSource : "S/R BTCUSD broker MT5");
+   string tooltip = text + " | " + context;
+   if(ObjectCreate(0, id, OBJ_TREND, 0, start, level, end, level))
+     {
+      StyleObj(id);
+      ObjectSetInteger(0, id, OBJPROP_RAY_RIGHT, false);
+      ObjectSetInteger(0, id, OBJPROP_RAY_LEFT, false);
+      ObjectSetInteger(0, id, OBJPROP_COLOR, tint);
+      ObjectSetInteger(0, id, OBJPROP_STYLE, STYLE_DASH);
+      ObjectSetString(0, id, OBJPROP_TOOLTIP, tooltip);
+     }
+   string label = id + "_TEXT";
+   if(ObjectCreate(0, label, OBJ_TEXT, 0, end, level))
+     {
+      StyleObj(label);
+      ObjectSetInteger(0, label, OBJPROP_ANCHOR, ANCHOR_RIGHT_LOWER);
+      ObjectSetInteger(0, label, OBJPROP_COLOR, tint);
+      ObjectSetInteger(0, label, OBJPROP_FONTSIZE, MathMax(9, InpFontSize));
+      ObjectSetString(0, label, OBJPROP_TEXT, text);
+      ObjectSetString(0, label, OBJPROP_TOOLTIP, tooltip);
+     }
+  }
+
+void DrawResearchPlan()
+  {
+   g_planRendered = ResearchPlanState();
+   if(g_planRendered != "READY")
+      return;
+   datetime nowBar = iTime(_Symbol, _Period, 0);
+   if(nowBar <= 0)
+      return;
+   datetime start = nowBar - 12 * PeriodSeconds(_Period);
+   datetime end = nowBar + 6 * PeriodSeconds(_Period);
+   DrawResearchLevel("Entry ref.", g_planEntry, start, end, clrDeepSkyBlue);
+   DrawResearchLevel("SL", g_planStop, start, end, clrTomato);
+   for(int i = 0; i < 3 && g_planTargets[i] > 0.0; i++)
+      DrawResearchLevel("TP" + IntegerToString(i + 1), g_planTargets[i], start, end, clrMediumSeaGreen);
+  }
+
+string ReversalWatchState()
+  {
+   if(g_lastError != "" || g_reversalFreshUntil == 0 || !BridgeMatchesChart())
+      return "NO_DATA";
+   if(TimeGMT() >= g_reversalFreshUntil)
+      return "STALE";
+   if(g_reversalTier >= 4) return "HTF";
+   if(g_reversalTier == 3) return "STRUCTURAL";
+   if(g_reversalTier == 2) return "WATCH";
+   if(g_reversalTier == 1) return "EARLY";
+   return "NONE";
+  }
+
+string ReversalWatchLabel(const string state)
+  {
+   if(state == "NO_DATA") return "Menunggu data";
+   if(state == "STALE") return "Data kedaluwarsa";
+   if(state == "NONE") return "Belum ada tanda";
+   string direction = g_reversalDirection == "UP" ? "naik" : "turun";
+   if(state == "EARLY") return "Tanda dini " + direction;
+   if(state == "WATCH") return "Pantau " + direction + " · tunggu struktur";
+   if(state == "STRUCTURAL") return "Struktur beralih " + direction;
+   return "Reversal H1 " + direction + " terkonfirmasi";
+  }
+
+void DrawReversalWatch()
+  {
+   g_reversalRendered = ReversalWatchState();
+   if(g_reversalRendered != "WATCH" && g_reversalRendered != "STRUCTURAL" && g_reversalRendered != "HTF")
+      return;
+   if(InpResearchPlanLayer != PLAN_LAYER_OFF && ResearchPlanState() == "READY")
+      return; // Utamakan garis Entry/SL/TP saat rencana tersedia.
+   int seconds = PeriodSeconds(_Period);
+   datetime bar = iTime(_Symbol, _Period, 0);
+   if(bar <= 0) return;
+   datetime start = bar - 18 * seconds;
+   datetime end = bar + 5 * seconds;
+   if(g_reversalConfirm > 0.0 && WithinDistance(g_reversalConfirm))
+      DrawResearchLevel(g_reversalRendered == "WATCH" ? "Konfirmasi H1" : "Struktur H1 berikutnya",
+                        g_reversalConfirm, start, end, clrOrange,
+                        "Referensi swing H1 terkonfirmasi. Perhatikan close candle.");
+   if(g_reversalBoundary > 0.0 && WithinDistance(g_reversalBoundary))
+      DrawResearchLevel("Batas pantau H1", g_reversalBoundary, start, end, clrCrimson,
+                        "Swing pelindung tesis reversal. Level observasi, bukan SL rencana.");
+  }
+
+string M5WatchLabel(const string state)
+  {
+   if(state == "CANCELLED") return "Setup batal · jangan entry";
+   if(state == "WAIT_M5") return "Menunggu setup M5";
+   if(state == "WAIT_M1") return "Menunggu konfirmasi M1";
+   if(state == "WAIT_PRICE") return "Menunggu harga masuk zona";
+   if(state == "CANDIDATE") return "Kandidat riset";
+   if(state == "EXPIRED") return "Setup kedaluwarsa";
+   if(state == "STALE") return "Menunggu data segar";
+   if(state == "SYMBOL_MISMATCH") return "Simbol bridge berbeda";
+   if(state == "NO_DATA") return "Menunggu data review";
+   return "Tidak ada zona aktif";
+  }
+
+color M5WatchColor(const string state)
+  {
+   if(state == "CANCELLED") return InpBearColor;
+   if(state == "WAIT_M1") return clrGold;
+   if(state == "CANDIDATE") return clrMediumSeaGreen;
+   if(state == "STALE" || state == "EXPIRED") return clrKhaki;
+   return clrLightSkyBlue;
+  }
+
+void DrawM5Watch()
+  {
+   g_watchRendered = M5WatchState();
+   string state = g_watchRendered;
+   if(state != "WAIT_M1" && state != "CANDIDATE" && state != "WAIT_M5" &&
+      state != "WAIT_PRICE" && state != "CANCELLED")
+      return;
+   color tint = M5WatchColor(state);
+   if(g_watchLow <= 0.0 || g_watchHigh <= g_watchLow || PeriodSeconds(_Period) > PeriodSeconds(PERIOD_M15))
+      return;
+
+   datetime current = iTime(_Symbol, _Period, 0);
+   if(current <= 0)
+      return;
+   int seconds = PeriodSeconds(_Period);
+   datetime left = current - seconds * 24;
+   datetime right = current + seconds * 6;
+   string label = "M5 " + (g_watchDirection == "UP" ? "BUY" : "SELL") + " | " + M5WatchLabel(state);
+   string source = g_symbol == "BTC/USD" ? "Kraken spot" : "broker MT5";
+   string tip = "Zona review M5 (" + source + "): " + DoubleToString(g_watchLow, _Digits) +
+                " - " + DoubleToString(g_watchHigh, _Digits) + "\n" + M5WatchLabel(state);
+
+   string outline = S8_PREFIX + "WATCH_OUTLINE";
+   if(ObjectCreate(0, outline, OBJ_RECTANGLE, 0, left, g_watchHigh, right, g_watchLow))
+     {
+      StyleObj(outline);
+      ObjectSetInteger(0, outline, OBJPROP_COLOR, tint);
+      ObjectSetInteger(0, outline, OBJPROP_FILL, false);
+      ObjectSetString(0, outline, OBJPROP_TOOLTIP, tip);
+     }
+   string name = S8_PREFIX + "WATCH_LABEL";
+   if(ObjectCreate(0, name, OBJ_TEXT, 0, current, g_watchHigh))
+     {
+      StyleObj(name);
+      ObjectSetInteger(0, name, OBJPROP_COLOR, tint);
+      ObjectSetInteger(0, name, OBJPROP_ANCHOR, ANCHOR_RIGHT_LOWER);
+      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, MathMax(9, InpFontSize));
+      ObjectSetString(0, name, OBJPROP_TEXT, label);
+      ObjectSetString(0, name, OBJPROP_TOOLTIP, tip);
+     }
+
+   int x1, y1, x2, y2;
+   if(!ChartTimePriceToXY(0, 0, left, g_watchHigh, x1, y1) ||
+      !ChartTimePriceToXY(0, 0, right, g_watchLow, x2, y2))
+      return;
+   x1 = MathMax(0, x1);
+   y1 = MathMax(0, y1);
+   x2 = MathMin((int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - 1, x2);
+   y2 = MathMin((int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0) - 1, y2);
+   if(x2 <= x1 || y2 <= y1)
+      return;
+   string canvas = S8_PREFIX + "WATCH_FILL";
+   if(g_watchCanvas.CreateBitmapLabel(canvas, x1, y1, x2 - x1, y2 - y1, COLOR_FORMAT_ARGB_NORMALIZE))
+     {
+      StyleObj(canvas);
+      ObjectSetInteger(0, canvas, OBJPROP_BACK, true);
+      ObjectSetString(0, canvas, OBJPROP_TOOLTIP, "\n");
+      g_watchCanvas.Erase(ColorToARGB(tint, 48));
+      g_watchCanvas.Update(false);
+     }
+  }
+
 void DrawZones()
   {
    int    count = ArraySize(g_zones);
@@ -715,6 +1052,243 @@ void DrawZones()
          StyleObj(label);
         }
      }
+  }
+
+struct ScalpPivot
+  {
+   double price;
+   int bar;
+  };
+
+struct ScalpZone
+  {
+   double center;
+   int touches;
+   int firstBar;
+   int lastBar;
+  };
+
+void ScalpText(const string id, const datetime when, const double price, const string label,
+               const string tooltip, const color tint, const ENUM_ANCHOR_POINT anchor)
+  {
+   string name = SCALP_PREFIX + id;
+   if(!ObjectCreate(0, name, OBJ_TEXT, 0, when, price))
+      return;
+   StyleObj(name);
+   ObjectSetString(0, name, OBJPROP_TEXT, label);
+   ObjectSetString(0, name, OBJPROP_TOOLTIP, tooltip);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, tint);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, MathMax(8, InpFontSize));
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, anchor);
+  }
+
+void DrawScalpZones(const MqlRates &bars[], const int count, const bool support)
+  {
+   double meanRange = 0.0;
+   int rangeBars = MathMin(14, count);
+   for(int i = count - rangeBars; i < count; i++)
+      meanRange += bars[i].high - bars[i].low;
+   meanRange /= rangeBars;
+   if(meanRange <= 0)
+      return;
+
+   ScalpPivot pivots[];
+   for(int i = 2; i < count - 2; i++)
+     {
+      double level = support ? bars[i].low : bars[i].high;
+      bool swing = true;
+      for(int j = i - 2; j <= i + 2; j++)
+         if((support && bars[j].low < level) || (!support && bars[j].high > level))
+            swing = false;
+      if(!swing)
+         continue;
+      int index = ArraySize(pivots);
+      ArrayResize(pivots, index + 1);
+      while(index > 0 && pivots[index - 1].price > level)
+        {
+         pivots[index] = pivots[index - 1];
+         index--;
+        }
+      pivots[index].price = level;
+      pivots[index].bar = i;
+     }
+
+   ScalpZone zones[];
+   for(int i = 0; i < ArraySize(pivots); i++)
+     {
+      int size = ArraySize(zones), z = 0;
+      while(z < size && MathAbs(pivots[i].price - zones[z].center) > 0.25 * meanRange)
+         z++;
+      if(z == size)
+        {
+         ArrayResize(zones, size + 1);
+         zones[z].center = pivots[i].price;
+         zones[z].touches = 1;
+         zones[z].firstBar = pivots[i].bar;
+         zones[z].lastBar = pivots[i].bar;
+        }
+      else
+        {
+         int touches = zones[z].touches;
+         zones[z].center = (zones[z].center * touches + pivots[i].price) / (touches + 1);
+         zones[z].touches++;
+         zones[z].firstBar = MathMin(zones[z].firstBar, pivots[i].bar);
+         zones[z].lastBar = MathMax(zones[z].lastBar, pivots[i].bar);
+        }
+     }
+
+   double ref = ReferencePrice();
+   if(ref <= 0.0)
+      ref = bars[count - 1].close;
+   double distances[];
+   ArrayResize(distances, ArraySize(zones));
+   for(int z = 0; z < ArraySize(zones); z++)
+     {
+      double boundary = zones[z].center + (support ? -0.2 : 0.2) * meanRange;
+      bool active = WithinDistance(zones[z].center);
+      for(int j = zones[z].lastBar + 1; active && j < count; j++)
+         if(support ? bars[j].close < boundary : bars[j].close > boundary)
+            active = false;
+      distances[z] = active ? MathAbs(zones[z].center - ref) : DBL_MAX;
+     }
+
+   string label = support ? "S M15" : "R M15";
+   color tint = support ? clrMediumTurquoise : clrLightSalmon;
+   datetime until = g_scalpM1Open + PeriodSeconds(_Period) * MathMax(2, InpZoneForwardBars);
+   for(int shown = 0; shown < 2 && ArraySize(distances) > 0; shown++)
+     {
+      int z = ArrayMinimum(distances);
+      if(distances[z] == DBL_MAX)
+         break;
+      distances[z] = DBL_MAX;
+      double low = zones[z].center - 0.1 * meanRange;
+      double high = zones[z].center + 0.1 * meanRange;
+      string id = (support ? "S_" : "R_") + IntegerToString(shown);
+      string name = SCALP_PREFIX + id;
+      string tooltip = StringFormat("%s scalping | %s–%s | %d pivot",
+                                    support ? "Support M15" : "Resistance M15",
+                                    DoubleToString(low, _Digits), DoubleToString(high, _Digits), zones[z].touches);
+      // Two later closed M15 bars are needed before the first pivot is known.
+      datetime since = bars[zones[z].firstBar + 2].time + PeriodSeconds(PERIOD_M15);
+      if(!ObjectCreate(0, name, OBJ_RECTANGLE, 0, since, high, until, low))
+         continue;
+      StyleObj(name);
+      ObjectSetInteger(0, name, OBJPROP_COLOR, tint);
+      ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DASH);
+      ObjectSetString(0, name, OBJPROP_TOOLTIP, tooltip);
+      ScalpText(id + "_TEXT", g_scalpM1Open + PeriodSeconds(_Period), high, label, tooltip,
+                tint, ANCHOR_LEFT_LOWER);
+     }
+  }
+
+string ScalpCandle(const MqlRates &previous, const MqlRates &bar, int &direction)
+  {
+   direction = 0;
+   double range = bar.high - bar.low;
+   if(range <= 0.0)
+      return "";
+   bool up = bar.close > bar.open, down = bar.close < bar.open;
+   double body = MathAbs(bar.close - bar.open);
+   double previousRange = previous.high - previous.low;
+   bool previousDoji = previousRange > 0.0 &&
+                       MathAbs(previous.close - previous.open) <= 0.12 * previousRange;
+   if(previousDoji && up && bar.close > previous.high)
+     { direction = 1; return "Doji + UP"; }
+   if(previousDoji && down && bar.close < previous.low)
+     { direction = -1; return "Doji + DOWN"; }
+   double upper = bar.high - MathMax(bar.open, bar.close);
+   double lower = MathMin(bar.open, bar.close) - bar.low;
+   if(up && previous.close < previous.open && bar.open <= previous.close && bar.close >= previous.open)
+     { direction = 1; return "Bull Engulf"; }
+   if(up && lower >= 2.0 * body && upper <= body && bar.close >= bar.low + 0.65 * range)
+     { direction = 1; return "Hammer"; }
+   if(down && previous.close > previous.open && bar.open >= previous.close && bar.close <= previous.open)
+     { direction = -1; return "Bear Engulf"; }
+   if(down && upper >= 2.0 * body && lower <= body && bar.close <= bar.low + 0.35 * range)
+     { direction = -1; return "Shooting Star"; }
+   return body <= 0.12 * range ? "Doji" : "";
+  }
+
+void DrawScalpM1(const MqlRates &bars[], const int count)
+  {
+   int candleCount = 0, sweepCount = 0;
+   // Newest first, with a bounded display so the original chart stays readable.
+   for(int i = count - 1; i >= MathMax(1, count - 60); i--)
+     {
+      if(bars[i].time - bars[i - 1].time != 60)
+         continue;
+      string id = IntegerToString((long)bars[i].time);
+      double offset = MathMax(5 * _Point, (bars[i].high - bars[i].low) * 0.25);
+      int direction = 0;
+      bool hasCandleLabel = false;
+      if(InpScalpCandles && candleCount < 8)
+        {
+         string label = ScalpCandle(bars[i - 1], bars[i], direction);
+         if(label != "")
+           {
+            hasCandleLabel = true;
+            bool above = direction <= 0;
+            color tint = direction == 0 ? clrGold : (above ? InpBearColor : InpBullColor);
+            ScalpText("C_" + id, bars[i].time, above ? bars[i].high + offset : bars[i].low - offset,
+                      label, label + " | candle M1 tertutup", tint, above ? ANCHOR_LOWER : ANCHOR_UPPER);
+            candleCount++;
+           }
+        }
+      if(!InpScalpSweeps || sweepCount >= 8 || i < 20 || bars[i].time - bars[i - 20].time != 20 * 60)
+         continue;
+      double rangeLow = bars[i - 20].low, rangeHigh = bars[i - 20].high;
+      for(int j = i - 19; j < i; j++)
+        {
+         rangeLow = MathMin(rangeLow, bars[j].low);
+         rangeHigh = MathMax(rangeHigh, bars[j].high);
+        }
+      bool sweepLow = bars[i].low < rangeLow && bars[i].close > rangeLow;
+      bool sweepHigh = bars[i].high > rangeHigh && bars[i].close < rangeHigh;
+      if(!sweepLow && !sweepHigh)
+         continue;
+      string sweep = sweepLow && sweepHigh ? "Sweep dua sisi" : (sweepLow ? "Sweep Low" : "Sweep High");
+      // Put a simultaneous pattern and sweep on opposite sides of the bar.
+      bool above = hasCandleLabel ? direction > 0 : (sweepHigh && !sweepLow);
+      ScalpText("L_" + id, bars[i].time, above ? bars[i].high + 2 * offset : bars[i].low - 2 * offset,
+                sweep, sweep + " | wick melewati rentang 20 candle, M1 tutup kembali",
+                clrDeepSkyBlue, above ? ANCHOR_LOWER : ANCHOR_UPPER);
+      sweepCount++;
+     }
+  }
+
+void RefreshScalpOverlay(const bool force)
+  {
+   bool showZones = InpScalpZones && PeriodSeconds(_Period) <= PeriodSeconds(PERIOD_M15);
+   bool showMarks = (InpScalpCandles || InpScalpSweeps) && PeriodSeconds(_Period) <= PeriodSeconds(PERIOD_M5);
+   if(!showZones && !showMarks)
+     { g_scalpReady = true; return; }
+   datetime m1Open = iTime(_Symbol, PERIOD_M1, 0);
+   if(m1Open <= 0 || (!force && m1Open == g_scalpM1Open))
+      return;
+   g_scalpM1Open = m1Open;
+   ObjectsDeleteAll(0, SCALP_PREFIX);
+   g_scalpReady = true;
+   MqlRates bars[];
+   if(showZones)
+     {
+      int count = CopyRates(_Symbol, PERIOD_M15, 1, 48, bars);
+      if(count >= 9)
+        {
+         DrawScalpZones(bars, count, true);
+         DrawScalpZones(bars, count, false);
+        }
+      if(count < 48)
+         g_scalpReady = false;
+     }
+   if(showMarks)
+     {
+      int count = CopyRates(_Symbol, PERIOD_M1, 1, 80, bars);
+      if(count >= 2)
+         DrawScalpM1(bars, count);
+      if(count < 80)
+         g_scalpReady = false;
+     }
+   ChartRedraw();
   }
 
 void DrawEvents()
@@ -996,6 +1570,17 @@ void DrawPanel()
    string modeText = InpCleanChart ? "Ringkas · riset saja · order OFF" : "Semua layer aktif · riset saja";
    if(StringFind(g_symbol, "XAU") >= 0)
       modeText = "XAU/USD · ambang belum divalidasi khusus emas";
+   string watchState = M5WatchState();
+   string watchText = "Zona M5: " + M5WatchLabel(watchState);
+   string planState = ResearchPlanState();
+   string planText = (InpResearchPlanLayer == PLAN_LAYER_SCALP_SNR ? "Scalp S/R: " : "Rencana MTF: ") +
+                     ResearchPlanLabel(planState);
+   string reversalState = ReversalWatchState();
+   string reversalText = "Reversal: " + ReversalWatchLabel(reversalState);
+   bool showReversalEvidence = InpShowReversalWatch && reversalState != "STALE" &&
+                               reversalState != "NO_DATA" && reversalState != "NONE" &&
+                               g_reversalEvidence != "" && g_reversalEvidence != "-";
+   string reversalEvidence = "Bukti: " + g_reversalEvidence;
    string meaningText = "Makna: " + PanelMeaning();
    string agendaLines[];
    int agendaRows = InpShowAgenda ? StringSplit(UpcomingAgenda(), '\n', agendaLines) : 0;
@@ -1007,6 +1592,14 @@ void DrawPanel()
       longestLine = MathMax(longestLine, 22 + StringLen(HumanPanelValue(g_panelKeys[i], g_panelVals[i])));
    longestLine = MathMax(longestLine, StringLen(subtitle));
    longestLine = MathMax(longestLine, StringLen(modeText));
+   if(InpShowM5Watch)
+      longestLine = MathMax(longestLine, StringLen(watchText));
+   if(InpResearchPlanLayer != PLAN_LAYER_OFF)
+      longestLine = MathMax(longestLine, StringLen(planText));
+   if(InpShowReversalWatch)
+      longestLine = MathMax(longestLine, StringLen(reversalText));
+   if(showReversalEvidence)
+      longestLine = MathMax(longestLine, StringLen(reversalEvidence));
    longestLine = MathMax(longestLine, StringLen(meaningText));
    for(int i = 0; i < agendaRows; i++)
       longestLine = MathMax(longestLine, StringLen(agendaLines[i]));
@@ -1021,6 +1614,14 @@ void DrawPanel()
    int headerExtra = PanelWrappedLines(subtitle, messageColumns) - 1
                    + PanelWrappedLines(modeText, messageColumns) - 1
                    + PanelWrappedLines(meaningText, messageColumns) - 1;
+   if(InpShowM5Watch)
+      headerExtra += PanelWrappedLines(watchText, messageColumns);
+   if(InpResearchPlanLayer != PLAN_LAYER_OFF)
+      headerExtra += PanelWrappedLines(planText, messageColumns);
+   if(InpShowReversalWatch)
+      headerExtra += PanelWrappedLines(reversalText, messageColumns);
+   if(showReversalEvidence)
+      headerExtra += PanelWrappedLines(reversalEvidence, messageColumns);
    int agendaColumns = MathMax(12, columns + 22);
    int agendaHeight = 0;
    for(int i = 0; i < agendaRows; i++)
@@ -1052,6 +1653,16 @@ void DrawPanel()
    y = DrawPanelWrapped("PANEL_SUB", subtitle, y, PanelDataStatusColor(g_dataStatus), false,
                         messageColumns, lineH);
    y = DrawPanelWrapped("PANEL_MODE", modeText, y, clrLightSkyBlue, false, messageColumns, lineH);
+   if(InpShowM5Watch)
+      y = DrawPanelWrapped("PANEL_WATCH", watchText, y, M5WatchColor(watchState), true, messageColumns, lineH);
+   if(InpResearchPlanLayer != PLAN_LAYER_OFF)
+      y = DrawPanelWrapped("PANEL_PLAN", planText, y, planState == "READY" ? clrMediumSeaGreen : clrKhaki,
+                           false, messageColumns, lineH);
+   if(InpShowReversalWatch)
+      y = DrawPanelWrapped("PANEL_REVERSAL", reversalText, y,
+                           reversalState == "HTF" ? clrMediumSeaGreen : clrKhaki, false, messageColumns, lineH);
+   if(showReversalEvidence)
+      y = DrawPanelWrapped("PANEL_REVERSAL_EVIDENCE", reversalEvidence, y, InpPanelFg, false, messageColumns, lineH);
    y = DrawPanelWrapped("PANEL_MEANING", meaningText, y, clrKhaki, false, messageColumns, lineH);
    y += 4;
    for(int i = 0; i < agendaRows; i++)

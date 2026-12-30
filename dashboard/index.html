@@ -5,18 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#f6f5f0">
-  <title>Multi-Market Desk</title>
+  <title>Kantor Riset Multi-Market</title>
   <link rel="icon" type="image/png" href="/logo.png">
   <link rel="apple-touch-icon" href="/logo.png">
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
 </head>
-<body>
+<body class="office-first">
   <header class="topbar">
     <div class="shell topbar-inner">
-      <a class="brand" href="/" aria-label="Multi-Market Research Desk"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" fill="#fff" stroke="#17324f" stroke-width="3"/><path d="M14 14v20m-4-14h8v8h-8z" fill="#13a58a" stroke="#087f6d" stroke-width="1.5" stroke-linejoin="round"/><path d="M33 9v30m-5-21h10v13H28z" fill="#e1a83d" stroke="#a56b10" stroke-width="1.5" stroke-linejoin="round"/><path d="M10 24h28" stroke="#17324f" stroke-width="2.5" stroke-linecap="round"/></svg><span>Multi-Market<span class="brand-sub"> / Desk</span></span></a>
+      <a class="brand" href="/" aria-label="Kantor Riset Multi-Market"><svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" fill="#fff" stroke="#17324f" stroke-width="3"/><path d="M14 14v20m-4-14h8v8h-8z" fill="#13a58a" stroke="#087f6d" stroke-width="1.5" stroke-linejoin="round"/><path d="M33 9v30m-5-21h10v13H28z" fill="#e1a83d" stroke="#a56b10" stroke-width="1.5" stroke-linejoin="round"/><path d="M10 24h28" stroke="#17324f" stroke-width="2.5" stroke-linecap="round"/></svg><span>Kantor Riset Multi-Market</span></a>
       <div class="top-actions">
-        <span class="lock" role="status" aria-label="Order otomatis nonaktif; indikator status, bukan tombol" title="Indikator status saja. Dashboard riset tidak menyediakan kontrol untuk mengirim order."><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg> Order otomatis OFF</span>
+        <span id="room-live" class="room-live" role="status">Memeriksa aktivitas</span>
+        <span class="lock" role="status" aria-label="Order otomatis nonaktif; indikator status, bukan tombol" title="Indikator status saja. Dashboard riset tidak menyediakan kontrol untuk mengirim order."><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 118 0v3"/></svg><span>Order otomatis </span><strong>OFF</strong></span>
         <button id="refresh" class="refresh" type="button" title="Perbarui data"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 8a7 7 0 0112-2l2 6M4 12l2 6a7 7 0 0012-2"/></svg><span>Segarkan</span></button>
       </div>
     </div>
@@ -60,7 +61,7 @@
     </section>
     <section class="card scalp-card" aria-labelledby="scalp-title">
       <header class="card-header">
-        <div><h2 id="scalp-title">Setup scalping · BTCUSD</h2><p>MT5 · seleksi continuation H1/M15 · pullback M5 · pemicu kuat M1</p></div>
+        <div><h2 id="scalp-title">Setup scalping · BTCUSD</h2><p>MT5 · jalur continuation dan riset S/R + rejection candle M1 · order OFF</p></div>
         <span id="scalp-state" class="chip info">Memuat</span>
       </header>
       <div class="m1-scan-instrument">
@@ -89,79 +90,101 @@
       </div>
       <p class="m1-scan-caveat">Ringkasan 24 jam menghitung maksimal satu setup per candle M5 dan arah, sebelum filter biaya. Satu posisi simulasi, satu TP · order MT5 OFF.</p>
     </section>
-    <section class="room" aria-labelledby="room-title">
-      <header class="room-header"><div><h2 id="room-title">Kantor virtual</h2><p id="break-director">Qwen menyiapkan giliran rehat.</p></div><span id="room-live" class="room-live" role="status">Memeriksa aktivitas</span></header>
+    <section class="room" aria-label="Kantor riset Multi-Market">
       <div class="office-scene">
-      <div class="office-wall" aria-hidden="true">
-        <div class="office-board"><span>MARKET RESEARCH</span><svg viewBox="0 0 75 24"><path d="M2 19l13-5 9 2 12-10 9 4 11-6 10 3 7-6"/></svg></div>
-      </div>
-      <div class="room-floor">
-        <a class="desk data-desk" data-role="data" href="#desk-data">
-          <div class="station"><span class="station-light"></span>
-            <div class="chair" aria-hidden="true"></div>
-            <div class="avatar" aria-hidden="true"></div>
-            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
-            <div class="walker" aria-hidden="true"></div>
-            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M7 17h5l3-7 4 11 4-5h7"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div></div>
-          </div>
-          <div class="desk-caption"><strong>Data BTC/USD</strong><span id="activity-data">Menunggu</span></div>
-        </a>
-        <a class="desk zone-desk" data-role="zone" href="#desk-zone">
-          <div class="station"><span class="station-light"></span>
-            <div class="chair" aria-hidden="true"></div>
-            <div class="avatar" aria-hidden="true"></div>
-            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
-            <div class="walker" aria-hidden="true"></div>
-            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M7 11h22M7 22h22M10 15h16v4H10z"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div></div>
-          </div>
-          <div class="desk-caption"><strong>Analis Zona</strong><span id="activity-zone">Menunggu</span></div>
-        </a>
-        <a class="desk entry-desk" data-role="entry" href="#desk-entry">
-          <div class="station"><span class="station-light"></span>
-            <div class="chair" aria-hidden="true"></div>
-            <div class="avatar" aria-hidden="true"></div>
-            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
-            <div class="walker" aria-hidden="true"></div>
-            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M10 17l5 5 11-13"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div></div>
-          </div>
-          <div class="desk-caption"><strong>Pemeriksa Entry</strong><span id="activity-entry">Menunggu</span></div>
-        </a>
-        <a class="desk qwen-desk" data-role="qwen" href="#desk-qwen">
-          <div class="station"><span class="station-light"></span>
-            <div class="chair" aria-hidden="true"></div>
-            <div class="avatar" aria-hidden="true"></div>
-            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
-            <div class="walker" aria-hidden="true"></div>
-            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M9 10h18v12H14l-4 3v-3H9zM13 16h10"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div></div>
-          </div>
-          <div class="desk-caption"><strong>Qwen Lokal</strong><span id="activity-qwen">Menunggu</span></div>
-        </a>
-        <section class="break-room-area" aria-label="Ruang rehat bersama">
-          <div class="break-zone" aria-label="Meja minuman dan makanan">
-            <span class="break-zone-title">MEJA REHAT</span>
-            <div class="break-tabletop">
-              <div class="break-stations">
-                <div class="break-station" id="break-coffee" data-break-destination="coffee">
-                  <span class="break-prop coffee-prop" role="img" aria-label="Mesin kopi"></span>
-                </div>
-                <div class="break-station" id="break-water" data-break-destination="water">
-                  <img class="water-prop" src="/office-dispenser.png" alt="Dispenser air">
-                </div>
-                <div class="break-station" id="break-snack" data-break-destination="snack">
-                  <img class="snack-prop" src="/office-snack.png" alt="Keranjang camilan">
-                </div>
-              </div>
-            </div>
-            <div class="break-table-front" aria-hidden="true"></div>
-          </div>
-          <div class="stretch-corner break-station" id="break-stretch" data-break-destination="stretch">
-            <span class="break-prop stretch-prop" role="img" aria-label="Matras dan perlengkapan peregangan"></span>
-          </div>
+      <div class="office-wall">
+        <section class="office-board" aria-labelledby="office-board-title">
+          <h2 id="office-board-title">Pantauan Setup</h2>
+          <dl class="office-board-markets">
+            <div><dt>Bianca · BTC/USD</dt><dd id="board-setup-btc">Memuat</dd></div>
+            <div><dt>Xavier · XAU/USD</dt><dd id="board-setup-xau">Memuat</dd></div>
+          </dl>
         </section>
       </div>
+      <div class="room-floor">
+        <button class="desk data-desk" data-role="data" type="button" aria-label="Buka laporan Bianca untuk data BTC/USD dan tanya" aria-haspopup="dialog" aria-controls="office-report">
+          <div class="station"><span class="station-light"></span>
+            <span class="character-bubble" id="bubble-data" aria-hidden="true">Aku cek feed dulu…</span>
+            <div class="chair" aria-hidden="true"></div>
+            <div class="avatar" aria-hidden="true"></div>
+            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
+            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M7 17h5l3-7 4 11 4-5h7"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div><span class="desk-nameplate" aria-hidden="true">Bianca</span></div>
+          </div>
+          <span class="sr-only" id="activity-data">Siaga</span>
+        </button>
+        <button class="desk zone-desk" data-role="zone" type="button" aria-label="Buka laporan analis zona dan tanya" aria-haspopup="dialog" aria-controls="office-report">
+          <div class="station"><span class="station-light"></span>
+            <span class="character-bubble" id="bubble-zone" aria-hidden="true">Zona ini perlu kupastikan…</span>
+            <div class="chair" aria-hidden="true"></div>
+            <div class="avatar" aria-hidden="true"></div>
+            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
+            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M7 11h22M7 22h22M10 15h16v4H10z"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div><span class="desk-nameplate" aria-hidden="true">Analis Zona</span></div>
+          </div>
+          <span class="sr-only" id="activity-zone">Siaga</span>
+        </button>
+        <button class="desk xau-desk" data-role="xau" type="button" aria-label="Buka laporan Xavier untuk data XAU/USD dan tanya" aria-haspopup="dialog" aria-controls="office-report">
+          <div class="station"><span class="station-light"></span>
+            <span class="character-bubble" id="bubble-xau" aria-hidden="true">Aku cek candle emas dulu…</span>
+            <div class="chair" aria-hidden="true"></div>
+            <div class="avatar" aria-hidden="true"></div>
+            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
+            <div class="worktable"><div class="screen xau-screen" aria-hidden="true">XAU</div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div><span class="desk-nameplate" aria-hidden="true">Xavier</span></div>
+          </div>
+          <span class="sr-only" id="activity-xau">Siaga</span>
+        </button>
+        <button class="desk entry-desk" data-role="entry" type="button" aria-label="Buka laporan pemeriksa entry dan tanya" aria-haspopup="dialog" aria-controls="office-report">
+          <div class="station"><span class="station-light"></span>
+            <span class="character-bubble" id="bubble-entry" aria-hidden="true">Tunggu candle tutup dulu…</span>
+            <div class="chair" aria-hidden="true"></div>
+            <div class="avatar" aria-hidden="true"></div>
+            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
+            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M10 17l5 5 11-13"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div><span class="desk-nameplate" aria-hidden="true">Pemeriksa Entry</span></div>
+          </div>
+          <span class="sr-only" id="activity-entry">Siaga</span>
+        </button>
+        <button class="desk qwen-desk" data-role="qwen" type="button" aria-label="Buka laporan Gwen, asisten riset, dan tanya" aria-haspopup="dialog" aria-controls="office-report">
+          <div class="station"><span class="station-light"></span>
+            <span class="character-bubble" id="bubble-qwen" aria-hidden="true">Aku rangkum dulu, ya…</span>
+            <div class="chair" aria-hidden="true"></div>
+            <div class="avatar" aria-hidden="true"></div>
+            <div class="idle-props" aria-hidden="true"><span class="water-bottle"><i></i></span><span class="snack-bite"><i></i></span></div>
+            <div class="worktable"><div class="screen"><svg viewBox="0 0 36 32" aria-hidden="true"><path d="M9 10h18v12H14l-4 3v-3H9zM13 16h10"/></svg></div><div class="keyboard"></div><div class="typing-hands" aria-hidden="true"><i></i><i></i></div><div class="cup"></div><span class="desk-nameplate" aria-hidden="true">Gwen</span></div>
+          </div>
+          <span class="sr-only" id="activity-qwen">Siaga</span>
+        </button>
       </div>
-      <div class="room-footer"><span id="room-last">Belum ada aktivitas baru.</span><span>Aktivitas riset · order OFF</span></div>
+      </div>
+      <div class="room-footer">
+        <div class="room-feed-rotation" aria-label="Pembaruan data pasar" title="Waktu snapshot masing-masing pair">
+          <span id="room-feed-btc">Data BTC/USD · memuat</span>
+          <span id="room-feed-xau">Data XAU/USD · memuat</span>
+        </div>
+        <span>Aktivitas riset · order OFF</span>
+      </div>
     </section>
+    <dialog id="office-report" class="office-report" aria-labelledby="office-report-title">
+      <header class="office-report-header">
+        <div><span id="office-report-role" class="report-kicker">LAPORAN SPESIALIS</span><h2 id="office-report-title">Laporan meja</h2><p id="office-report-subtitle">Data terkini sesuai tugas karakter.</p></div>
+        <div class="office-report-actions">
+          <span id="office-report-pair"></span>
+          <button id="office-report-close" autofocus class="report-close" type="button" aria-label="Tutup laporan">×</button>
+        </div>
+      </header>
+      <div id="office-report-body" class="office-report-body" aria-live="polite"></div>
+      <details id="office-discussion" class="office-ask" open>
+        <summary class="office-ask-heading"><span>RUANG DISKUSI</span></summary>
+        <div id="office-chat" class="chat-feed" role="log" tabindex="0" aria-label="Percakapan dengan spesialis"></div>
+        <div class="quick-questions" aria-label="Pertanyaan sesuai tugas"><button type="button" data-office-question="Jelaskan status dan data terbaru yang paling penting untuk tugas Anda.">Jelaskan status</button><button type="button" data-office-question="Apa yang masih perlu dikonfirmasi sebelum menyimpulkan setup ini valid?">Apa yang kurang?</button></div>
+        <form id="office-chat-form">
+          <label for="office-question-symbol" class="sr-only">Instrumen</label>
+          <select id="office-question-symbol" class="chat-pair-select"><option value="BTC/USD">BTC/USD</option><option value="XAU/USD">XAU/USD</option></select>
+          <label for="office-question" class="sr-only">Pertanyaan untuk spesialis</label>
+          <input id="office-question" placeholder="Tanyakan sesuatu tentang data…" maxlength="1000" required autocomplete="off">
+          <button id="office-send" type="submit">Tanya <span aria-hidden="true">↗</span></button>
+        </form>
+        <p class="source-caption">Jawaban merupakan penjelasan riset. Keputusan deterministik tetap menjadi sumber status setup.</p>
+      </details>
+    </dialog>
     <section class="card validation-card" aria-labelledby="broker-cohort-title">
       <header class="card-header">
         <span class="agent-icon zone-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M7 15l4-4 3 2 5-6"/></svg></span>
@@ -250,6 +273,7 @@
         <div class="plot xau-plot"><canvas id="xau-chart" role="img" aria-label="Grafik 90 candle tertutup M1 XAU/USD"></canvas><p id="xau-chart-empty">Menunggu riwayat candle XAUUSD.</p></div>
         <dl class="details xau-details">
           <div><dt>Zona entry M5</dt><dd id="xau-zone">—</dd></div>
+          <div><dt>Jenis zona</dt><dd id="xau-zone-type">—</dd></div>
           <div><dt>Batas pembatalan</dt><dd id="xau-invalidation">—</dd></div>
           <div><dt>Timeframe searah</dt><dd id="xau-aligned">—</dd></div>
           <div><dt>Timeframe konflik</dt><dd id="xau-conflict">—</dd></div>
