@@ -15,7 +15,11 @@ from market_data.storage import OHLCV_COLUMNS
 
 SOURCE = "Kraken spot public OHLC"
 ENDPOINT = "https://api.kraken.com/0/public/OHLC"
-PAIRS = {"BTC/USDT": ("XBTUSDT", "XBTUSDT"), "BTC/USD": ("XBTUSD", "XXBTZUSD")}
+PAIRS = {
+    "BTC/USDT": ("XBTUSDT", "XBTUSDT"),
+    "BTC/USD": ("XBTUSD", "XXBTZUSD"),
+    "ETH/USD": ("ETHUSD", "XETHZUSD"),
+}
 MAX_BYTES = 256 * 1024
 MIN_BARS = 120
 SETTLE_MS = 5_000
@@ -70,7 +74,7 @@ class FreshMarket:
 
     def context(self, symbol):
         if symbol not in PAIRS:
-            raise ValueError("Mode data terbaru mendukung BTC/USDT dan BTC/USD.")
+            raise ValueError("Pair tidak tersedia di feed Kraken.")
         minute = timeframe_ms("1m")
         cutoff = (time.time_ns() // 1_000_000 - SETTLE_MS) // minute * minute
         cached = self._context

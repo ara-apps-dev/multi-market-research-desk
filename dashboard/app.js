@@ -28,6 +28,7 @@ let latestScalpResearch = null;
 let proactiveReviews = null;
 const officeChats = Object.create(null);
 const officePairRoles = new Set(["entry", "zone"]);
+let marketPagerIndex = 0;
 const officeRoles = {
     data: {name: "Bianca · Spesialis Data Pasar", title: "Data BTC/USD", focus: "kualitas feed, harga, pergerakan dan waktu candle"},
     xau: {name: "Xavier · Spesialis Emas", title: "Data XAU/USD", focus: "harga emas dari MT5, zona, dan konfirmasi setup"},
@@ -86,7 +87,7 @@ function setBoardSetup(pair, value, error) {
     const board = byId("board-setup-" + pair);
     const status = zoneReviewStatus(value, Boolean(error));
     board.dataset.status = status.state;
-    board.textContent = status.label;
+    board.textContent = status.state === "candidate" ? "Kandidat" : status.label;
     const review = value?.review;
     const direction = review?.direction === "UP" ? "Naik" : review?.direction === "DOWN" ? "Turun" : "";
     const context = status.state === "error" ? "Feed perlu dicek" :
@@ -94,6 +95,44 @@ function setBoardSetup(pair, value, error) {
         value?.asof_utc ? timeLabel(value.asof_utc, true) + " WITA" : "Riset zona";
     set("board-context-" + pair, context);
     board.title = value?.reason_labels?.join(" ") || (error ? "Data terbaru belum bisa dibaca." : "");
+}
+
+function updateMarketPager(track) {
+    const first = track.firstElementChild.offsetLeft;
+    const index = Array.from(track.children).findIndex(card =>
+        Math.abs(card.offsetLeft - first - track.scrollLeft) < card.offsetWidth / 2);
+    if (index >= 0) marketPagerIndex = index;
+    for (const [i, slide] of Array.from(track.children).entries()) {
+        const card = slide.firstElementChild;
+        const current = i === marketPagerIndex;
+        card.tabIndex = current ? 0 : -1;
+        card.setAttribute("aria-current", String(current));
+    }
+    byId("market-pager-prev").setAttribute("aria-disabled", String(marketPagerIndex === 0));
+    byId("market-pager-next").setAttribute("aria-disabled", String(marketPagerIndex === track.childElementCount - 1));
+}
+
+function initMarketPager() {
+    const track = byId("market-pager-track");
+    function move(step) {
+        const index = Math.max(0, Math.min(marketPagerIndex + step, track.childElementCount - 1));
+        track.scrollLeft = track.children[index].offsetLeft - track.firstElementChild.offsetLeft;
+        updateMarketPager(track);
+    }
+    byId("market-pager-prev").addEventListener("click", () => move(-1));
+    byId("market-pager-next").addEventListener("click", () => move(1));
+    track.addEventListener("keydown", event => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        move(event.key === "ArrowLeft" ? -1 : 1);
+        track.children[marketPagerIndex].firstElementChild.focus({preventScroll: true});
+    });
+    track.addEventListener("scroll", () => updateMarketPager(track), {passive: true});
+    track.addEventListener("click", event => {
+        const card = event.target.closest("[data-zone-pair]");
+        if (card) openOfficeReport("zone", card.dataset.zonePair);
+    });
+    updateMarketPager(track);
 }
 
 function framesLabel(values) {
@@ -510,10 +549,11 @@ function refreshOpenOfficeReport() {
     if (activeOfficeRole === "entry" && document.activeElement?.closest(".sniper-filters")) return;
     if (!byId("office-report").open) return;
     const body = byId("office-report-body");
-    const top = body.scrollTop;
+    const scroll = byId("office-report-scroll");
+    const top = scroll.scrollTop;
     const entryView = document.activeElement?.dataset.entryView;
     renderOfficeReport(activeOfficeRole);
-    body.scrollTop = top;
+    scroll.scrollTop = top;
     if (entryView) {
         body.querySelector(`[data-entry-view="${entryView}"]`)?.focus({preventScroll: true});
     }
@@ -565,11 +605,14 @@ async function refreshProactiveReviews() {
 
 let originalSetups = [];
 let sniperWorkspace = null;
-let activeEntryView = "sniper";
+let activeEntryView = "scalper";
 let sniperOrderFilter = "all";
+let sniperOrderScope = "selected";
+let sniperOrderEA = null;
 const hiddenSniperTickets = new Map();
 
-const sniperExpanded = {details: false, orders: false};
+const sniperExpanded = {details: true, reactionDetails: true, orders: false};
+const expandedOrderEvidence = new Set();
 
 function sniperDisclosure(key, label, count) {
     const section = document.createElement("details");
@@ -613,22 +656,45 @@ function sniperDecisionCard(heading, rows, status, tone) {
     return section;
 }
 
-function renderSniperWorkspace(body, symbol) {
-    const live = symbol === "XAU/USD" ? sniperWorkspace?.xau : sniperWorkspace;
-    const account = live?.available ? live : [sniperWorkspace, sniperWorkspace?.xau].find(row => row?.available);
+function renderSniperAccount(body, account) {
     const info = document.createElement("dl");
-    info.className = "report-grid";
+    info.className = "report-grid sniper-account-grid";
     const accountRows = [
         ["Saldo akun", account?.balance],
         ["Ekuitas akun", account?.equity],
         ["P/L mengambang akun", account?.pnl],
     ];
     for (const [label, value] of accountRows) {
+        const isPnl = label === "P/L mengambang akun";
         addReportItem(info, label, account?.available
-            ? priceFormat.format(value) + " " + account.currency
+            ? (isPnl && value > 0 ? "+" : "") + priceFormat.format(value) + " " + account.currency
             : "Menunggu data akun MT5");
+        if (isPnl && account?.available && value !== 0) {
+            applyPnlColor(info.lastElementChild, value);
+        }
     }
     body.append(info);
+}
+
+function renderDailyActivity(body, symbol, ea, counts) {
+    const rows = counts.map(([label, count]) =>
+        [label, Number.isInteger(count) && count >= 0 ? String(count) : "Belum tersedia"]);
+    const card = sniperDecisionCard("Aktivitas hari ini · " + symbol, rows, ea, "wait");
+    const period = document.createElement("p");
+    period.className = "candidate-period";
+    period.textContent = "Hari broker · kandidat sejak EA dimuat";
+    card.append(period);
+    body.append(card);
+}
+
+function renderSniperWorkspace(body, symbol) {
+    const live = symbol === "XAU/USD" ? sniperWorkspace?.xau : sniperWorkspace;
+    const account = live?.available ? live : [sniperWorkspace, sniperWorkspace?.xau].find(row => row?.available);
+    renderSniperAccount(body, account);
+    renderDailyActivity(body, symbol, "Sniper Scalper", [
+        ["Entry terisi", live?.entry_count],
+        ["Kandidat setup", live?.count],
+    ]);
 
     const details = sniperDisclosure("details", "Detail EA · " + symbol);
     const detailsGrid = document.createElement("dl");
@@ -641,9 +707,14 @@ function renderSniperWorkspace(body, symbol) {
             live.status.startsWith("Tahan") ? "hold" : "wait";
         details.append(sniperDecisionCard("Setup saat ini", [
             ["Status", live.status], ["Setup", live.setup], ["Zona M5", decision.zone],
-            ["Bukti M1", decision.trigger], ["Tren M5–H1", live.trends],
-            ["Alasan filter", decision.filter], ["Kandidat hari ini", String(live.count)],
+            ["Bukti M1", decision.trigger],
+            ["Alasan filter", decision.filter],
         ], {pass: "Lolos filter", hold: "Ditahan", wait: "Menunggu"}[tone], tone));
+        const trends = (live.trends || "").split("/").map(frame => frame.trim()).flatMap(frame => {
+            const match = /^(M5|M15|M30|H1)\s+(.+)$/.exec(frame);
+            return match ? [[match[1], match[2]]] : [];
+        });
+        if (trends.length) details.append(sniperDecisionCard("Konteks timeframe", trends));
         if (decision.flip_watch || decision.base_watch || decision.break_watch || decision.continuation_watch) {
             details.append(sniperDecisionCard("Pantauan riset M5", [
                 ["S/R flip", decision.flip_watch], ["Supply & Demand", decision.base_watch],
@@ -652,7 +723,7 @@ function renderSniperWorkspace(body, symbol) {
             ]));
         }
         if (decision.order_status || decision.last_check) {
-            details.append(sniperDecisionCard(symbol === "XAU/USD" ? "Kandidat XAU terakhir" : "Pemeriksaan order terakhir", [
+            details.append(sniperDecisionCard("Pemeriksaan order terakhir", [
                 ["Hasil", decision.order_status], ["Bukti saat diperiksa", decision.last_check],
                 ["Waktu (UTC)", decision.checked_at_utc], ["Rencana", decision.plan],
             ]));
@@ -660,84 +731,147 @@ function renderSniperWorkspace(body, symbol) {
     }
     if (detailsGrid.childElementCount) details.append(detailsGrid);
     body.append(details);
-    if (!account?.available) return;
+    appendFirstTouchPreview(body, live?.decision);
+    renderSniperOrders(body, symbol, account);
+}
 
+function appendFirstTouchPreview(body, source) {
+    if (source?.first_reason === undefined) return;
+    body.append(sniperDecisionCard("Limit saat sentuhan zona · Pratinjau", [
+        ["Bid / Ask", source.quote_view || "Menunggu quote"],
+        ["Sentuhan M1", source.touch_view],
+        ["Status rencana", source.first_reason || "Menunggu zona aktif"],
+        ["Entry, SL, TP", source.first_limit],
+    ]));
+}
+
+function applyPnlColor(item, value) {
+    if (!Number.isFinite(value) || value === 0) return;
+    const tone = value > 0 ? "good" : "risk";
+    item.classList.add("report-item--" + tone);
+    item.querySelector("dd").classList.add("report-value--" + tone);
+}
+
+function filterSelect(label, options, value) {
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", label);
+    for (const [key, text] of options) select.append(new Option(text, key));
+    select.value = value;
+    return select;
+}
+
+const entryEAs = [["scalper", "Sniper Scalper"], ["reaction", "Zone Reaction"]];
+const journalEAs = [["all", "Semua EA"], ...entryEAs, ["unknown", "EA belum tercatat"]];
+const journalOutcomes = [["all", "Semua hasil"], ["DEAL_REASON_TP", "Kena TP"],
+    ["DEAL_REASON_SL", "Kena SL"], ["DEAL_REASON_SO", "Stop Out"]];
+
+function renderOrderCard(parent, row) {
+    const article = document.createElement("article");
+    article.className = "journal-order";
+    const header = document.createElement("header");
+    const name = document.createElement("strong");
+    const side = row.side.replace(/^(POSITION|ORDER)_TYPE_/, "").replaceAll("_", " ");
+    name.textContent = row.pair + " · " + side;
+    const state = document.createElement("span");
+    state.className = "journal-order-state";
+    state.dataset.result = row.outcome || row.kind;
+    state.textContent = row.status_label || (row.kind === "position" ? "Terbuka" : row.kind === "pending" ? "Pending" : "Ditutup");
+    header.append(name, state);
+    const identity = document.createElement("p");
+    identity.className = "journal-order-identity";
+    identity.textContent = (row.ea_label || "EA belum tercatat") + " · " +
+        (row.kind === "closed" ? "Deal #" : "Tiket #") + row.ticket +
+        (row.position && row.position !== "0" ? " · Posisi #" + row.position : "");
+    const fields = document.createElement("dl");
+    fields.className = "report-grid";
+    const exactPrice = value => value && Number(value) !== 0 ? value : "Belum tercatat";
+    const cash = value => Number.isFinite(value) ? priceFormat.format(value) + " " + (row.currency || "") : "Belum tercatat";
+    for (const [label, value] of [
+        ["Lot", row.lots || "Belum tercatat"], ["Entry", exactPrice(row.price)],
+        [row.kind === "closed" ? "SL awal" : "SL", exactPrice(row.sl)],
+        [row.kind === "closed" ? "TP awal" : "TP", exactPrice(row.tp)],
+        ["Risiko ke SL (est.)", cash(row.entry_risk)],
+        ["Risiko rencana EA", Number.isFinite(row.risk_pct) ? priceFormat.format(row.risk_pct) + "% ekuitas" : "Belum tercatat"],
+    ]) addReportItem(fields, label, value);
+    if (row.kind === "closed") addReportItem(fields, "Harga exit", exactPrice(row.exit_price));
+    if (row.kind !== "pending") {
+        const pnl = row.profit === "" ? NaN : Number(row.profit);
+        addReportItem(fields, row.kind === "closed" ? "P/L deal keluar" : "P/L berjalan", cash(pnl));
+        applyPnlColor(fields.lastElementChild, pnl);
+    }
+    const evidence = document.createElement("details");
+    evidence.className = "journal-order-evidence";
+    const evidenceKey = [row.pair, row.kind, row.ticket].join(":");
+    evidence.open = expandedOrderEvidence.has(evidenceKey);
+    evidence.addEventListener("toggle", () => {
+        if (!evidence.isConnected) return;
+        if (evidence.open) expandedOrderEvidence.add(evidenceKey);
+        else expandedOrderEvidence.delete(evidenceKey);
+    });
+    const label = document.createElement("summary");
+    label.textContent = "Bukti dan waktu order";
+    const evidenceGrid = document.createElement("dl");
+    evidenceGrid.className = "report-grid";
+    addReportItem(evidenceGrid, "Alasan entry", row.evidence || "Belum tercatat");
+    addReportItem(evidenceGrid, "Waktu broker", [row.opened && "Buka " + row.opened,
+        row.closed && "Tutup " + row.closed].filter(Boolean).join(" · ") || "Belum tercatat");
+    evidence.append(label, evidenceGrid);
+    article.append(header, identity, fields, evidence);
+    parent.append(article);
+}
+
+function renderSniperOrders(body, symbol, account) {
+    const book = sniperWorkspace?.order_book;
+    const orders = book?.rows || account?.orders || [];
     const pairCode = symbol.replace("/", "");
-    const pairOrders = account.orders.filter(row => row.pair === pairCode);
-    const section = sniperDisclosure("orders", "Posisi, Pending & Riwayat · " + symbol, pairOrders.length);
+    const section = sniperDisclosure("orders", "Posisi, Pending & Riwayat", 0);
     const filters = document.createElement("div");
     filters.className = "sniper-filters";
-    const filter = document.createElement("select");
-    filter.setAttribute("aria-label", "Jenis order");
-    filter.append(new Option("Semua order", "all"), new Option("Posisi terbuka", "position"),
-                  new Option("Pending order", "pending"), new Option("Riwayat penutupan", "closed"),
-                  new Option("Kena TP", "DEAL_REASON_TP"), new Option("Kena SL", "DEAL_REASON_SL"));
-    filter.value = sniperOrderFilter;
+    const pair = filterSelect("Cakupan pair", [["selected", symbol], ["all", "Semua pair"]], sniperOrderScope);
+    const ea = filterSelect("Filter EA", journalEAs, sniperOrderEA ?? activeEntryView);
+    const filter = filterSelect("Jenis order", [["all", "Semua order"], ["position", "Posisi terbuka"],
+        ["pending", "Pending order"], ["closed", "Riwayat penutupan"], ...journalOutcomes.slice(1)], sniperOrderFilter);
     const clear = document.createElement("button");
     clear.type = "button";
     clear.textContent = "Clear All";
-    clear.title = "Sembunyikan semua tiket " + symbol + " dari daftar";
+    clear.title = "Sembunyikan daftar " + symbol;
     const restore = document.createElement("button");
     restore.type = "button";
     restore.textContent = "Tampilkan kembali";
     const history = document.createElement("p");
     history.className = "sniper-history-note";
-    history.textContent = live?.decision?.history_status === "ok"
-        ? "Riwayat MT5 · 30 hari terakhir · maksimal 100 deal penutupan per pair"
-        : "Riwayat penutupan menunggu data dari EA MT5.";
-    const rows = document.createElement("dl");
-    rows.className = "report-grid sniper-order-rows";
-    const ticketKey = row => row.kind + ":" + row.ticket;
-    const money = value => priceFormat.format(value) + " " + account.currency;
-    const outcomeLabels = {
-        DEAL_REASON_TP: "Kena TP", DEAL_REASON_SL: "Kena SL", DEAL_REASON_SO: "Stop Out",
-        DEAL_REASON_CLIENT: "Manual · desktop", DEAL_REASON_MOBILE: "Manual · HP",
-        DEAL_REASON_WEB: "Manual · web", DEAL_REASON_EXPERT: "Ditutup EA", REVERSAL: "Pembalikan posisi",
-    };
+    const rows = document.createElement("div");
+    rows.className = "journal-order-list";
+    const key = row => row.kind + ":" + row.ticket;
     function renderRows() {
         rows.replaceChildren();
+        const allPairs = pair.value === "all";
+        const selected = orders.filter(row => row.pair === pairCode);
         const hidden = hiddenSniperTickets.get(pairCode);
-        clear.disabled = !pairOrders.some(row => !hidden?.has(ticketKey(row)));
-        restore.hidden = !pairOrders.some(row => hidden?.has(ticketKey(row)));
-        const visible = pairOrders.filter(row =>
+        clear.disabled = allPairs || !selected.some(row => !hidden?.has(key(row)));
+        restore.hidden = allPairs || !selected.some(row => hidden?.has(key(row)));
+        const visible = orders.filter(row => (allPairs || row.pair === pairCode) &&
             (filter.value === "all" || filter.value === row.kind || filter.value === row.outcome) &&
-            !hidden?.has(ticketKey(row)));
+            (ea.value === "all" || ea.value === (row.ea || "unknown")) &&
+            !hiddenSniperTickets.get(row.pair)?.has(key(row)));
+        const availablePairs = (book?.history_pairs || []).filter(code => allPairs || code === pairCode);
+        history.textContent = availablePairs.length
+            ? "Riwayat tersedia untuk " + availablePairs.join(", ") + " · 30 hari terakhir · maks. 100 deal penutupan per pair"
+            : "Menunggu riwayat penutupan dari MT5.";
         section.querySelector(".sniper-order-count").textContent = String(visible.length);
-        for (const row of visible) {
-            const side = row.side.replace(/^(POSITION|ORDER)_TYPE_/, "").replaceAll("_", " ");
-            const closed = row.kind === "closed";
-            const pending = row.kind === "pending";
-            const status = closed ? outcomeLabels[row.outcome] || "Ditutup" : pending ? "Pending" : "Terbuka";
-            const lots = Number.isFinite(Number(row.lots)) ? Number(row.lots).toLocaleString("id-ID", {maximumFractionDigits: 8}) : row.lots;
-            const levels = lots + " lot · Entry " + (row.price || "—") +
-                " · SL" + (closed ? " awal " : " ") + (row.sl || "—") +
-                " · TP" + (closed ? " awal " : " ") + (row.tp || "—");
-            const risk = Number.isFinite(row.entry_risk) ? money(row.entry_risk) : "Belum tersedia";
-            const details = [levels, (pending ? "Risiko rencana (est.) " : "Risiko awal ke SL (est.) ") + risk];
-            if (closed) {
-                details.push("Exit " + (row.exit_price || "—") + " · P/L deal keluar " + money(Number(row.profit)));
-            } else if (!pending) {
-                details.push("P/L berjalan " + money(Number(row.profit)));
-            }
-            if (!pending) {
-                const pct = Number.isFinite(row.risk_pct)
-                    ? priceFormat.format(row.risk_pct) + "% ekuitas saat entry" : "Belum tercatat";
-                const planned = Number.isFinite(row.planned_risk) ? " · " + money(row.planned_risk) : "";
-                details.push("Risiko rencana EA " + pct + planned, "Alasan entry · " + (row.evidence || "Belum tercatat"));
-            }
-            if (row.opened || row.closed) {
-                const times = [row.opened && "Buka " + row.opened, row.closed && "Tutup " + row.closed].filter(Boolean);
-                details.push(times.join(" · ") + " (waktu broker)");
-            }
-            if (closed && row.position && row.position !== "0") details.push("Posisi #" + row.position);
-            addReportItem(rows, status + " · " + side + " · #" + row.ticket, details.join("\n"));
+        for (const row of visible) renderOrderCard(rows, row);
+        if (!visible.length) {
+            const empty = document.createElement("p");
+            empty.textContent = !book?.available && !account?.available ? "Menunggu snapshot order MT5."
+                : !restore.hidden ? "Tiket pair ini disembunyikan." : "Tidak ada order pada filter ini.";
+            rows.append(empty);
         }
-        if (!visible.length) addReportItem(rows, "Daftar order", restore.hidden
-            ? "Tidak ada hasil untuk filter ini" : "Sebagian atau semua tiket pair ini disembunyikan");
     }
+    pair.addEventListener("change", () => { sniperOrderScope = pair.value; renderRows(); });
+    ea.addEventListener("change", () => { sniperOrderEA = ea.value; renderRows(); });
     filter.addEventListener("change", () => { sniperOrderFilter = filter.value; renderRows(); });
     clear.addEventListener("click", () => {
-        hiddenSniperTickets.set(pairCode, new Set(pairOrders.map(ticketKey)));
+        hiddenSniperTickets.set(pairCode, new Set(orders.filter(row => row.pair === pairCode).map(key)));
         renderRows();
         restore.focus();
     });
@@ -746,32 +880,244 @@ function renderSniperWorkspace(body, symbol) {
         renderRows();
         clear.focus();
     });
-    filters.append(filter, clear, restore);
+    filters.append(pair, ea, filter, clear, restore);
     section.append(filters, history, rows);
     body.append(section);
     renderRows();
 }
 
+const journalDayFormat = new Intl.DateTimeFormat("id-ID", {dateStyle: "long", timeZone: "UTC"});
+const expandedJournalDays = new Set();
+
+function journalDeviceDay(utc) {
+    if (!utc) return "";
+    const date = new Date(utc);
+    return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+        .map((part, index) => String(part).padStart(index === 0 ? 4 : 2, "0")).join("-");
+}
+
+function formatJournalDay(day) {
+    return journalDayFormat.format(new Date(day + "T00:00:00Z"));
+}
+
+function journalTotals(trades) {
+    const reported = trades.filter(row => row.profit.trim() !== "" && Number.isFinite(Number(row.profit)));
+    const wins = reported.filter(row => Number(row.profit) > 0).length;
+    const losses = reported.filter(row => Number(row.profit) < 0).length;
+    const pnl = reported.reduce((sum, row) => sum + Number(row.profit), 0);
+    const cash = reported.length
+        ? (pnl > 0 ? "+" : "") + priceFormat.format(pnl) + " " + reported[0].currency
+        : "Belum tersedia";
+    return {wins, losses, pnl, cash};
+}
+
+function renderJournalDays(parent, trades, localMode) {
+    const days = new Map();
+    for (const row of trades) {
+        const day = row.journal_day;
+        if (!days.has(day)) days.set(day, []);
+        days.get(day).push(row);
+    }
+    for (const day of [...days.keys()].sort().reverse()) {
+        const deals = days.get(day);
+        const {wins, losses, pnl, cash} = journalTotals(deals);
+        const section = document.createElement("details");
+        section.className = "journal-day";
+        section.open = expandedJournalDays.has(day);
+        section.addEventListener("toggle", () => {
+            if (!section.isConnected) return;
+            if (section.open) expandedJournalDays.add(day);
+            else expandedJournalDays.delete(day);
+        });
+        const heading = document.createElement("summary");
+        const date = document.createElement("strong");
+        date.textContent = day ? formatJournalDay(day) : "Tanggal belum tersedia";
+        const count = document.createElement("span");
+        count.className = "journal-day-count";
+        count.textContent = deals.length + " deal · " + wins + " profit · " + losses + " rugi";
+        const meta = document.createElement("span");
+        meta.className = "journal-day-meta";
+        meta.append(count);
+        if (localMode) {
+            const serverDays = [...new Set(deals.map(row => row.closed_date).filter(Boolean))].sort();
+            if (serverDays.length) {
+                const server = document.createElement("span");
+                server.className = "journal-server-day";
+                server.textContent = "Server MT5 · " + serverDays.map(formatJournalDay).join(" / ");
+                meta.append(server);
+            }
+        }
+        const profit = document.createElement("span");
+        profit.className = "journal-day-profit";
+        profit.textContent = cash;
+        if (pnl !== 0) profit.classList.add(pnl > 0 ? "report-value--good" : "report-value--risk");
+        const rows = document.createElement("div");
+        rows.className = "journal-order-list";
+        for (const row of deals) renderOrderCard(rows, row);
+        heading.append(date, meta, profit);
+        section.append(heading, rows);
+        parent.append(section);
+    }
+}
+
+function renderAutomaticJournal() {
+    const dialog = byId("automatic-journal");
+    if (!dialog.open) return;
+    const pairFilter = byId("journal-pair");
+    const eaFilter = byId("journal-ea");
+    const outcomeFilter = byId("journal-outcome");
+    const pair = pairFilter.value;
+    const ea = eaFilter.value;
+    const outcome = outcomeFilter.value;
+    const from = byId("journal-from");
+    const to = byId("journal-to");
+    const start = from.value;
+    const end = to.value;
+    const invalidRange = !from.validity.valid || !to.validity.valid || Boolean(start && end && start > end);
+    let period = "Semua tanggal";
+    if (invalidRange) period = "Periksa tanggal";
+    else if (start && start === end) period = formatJournalDay(start);
+    else if (start && end) period = formatJournalDay(start) + " – " + formatJournalDay(end);
+    else if (start) period = "Mulai " + formatJournalDay(start);
+    else if (end) period = "Sampai " + formatJournalDay(end);
+    const filterSummary = [pairFilter.selectedOptions[0].text, eaFilter.selectedOptions[0].text, period];
+    if (outcome !== "all") filterSummary.push(outcomeFilter.selectedOptions[0].text);
+    set("journal-filter-summary", filterSummary.join(" · "));
+    const error = byId("journal-date-error");
+    error.hidden = !invalidRange;
+    error.textContent = invalidRange ? "Isi tanggal yang valid. Tanggal awal harus sama dengan atau sebelum tanggal akhir." : "";
+    const download = byId("journal-export");
+    const book = sniperWorkspace?.order_book;
+    const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const localMode = Boolean(book?.broker_timezone && deviceZone);
+    byId("journal-date-note").textContent = localMode
+        ? "Waktu perangkat · " + deviceZone + ". Isi tanggal yang sama untuk melihat satu hari."
+        : "Tanggal berdasarkan waktu server MT5. Isi tanggal yang sama untuk melihat satu hari.";
+    const query = new URLSearchParams({pair, ea, outcome});
+    if (start) query.set("from", start);
+    if (end) query.set("to", end);
+    if (localMode) query.set("tz", deviceZone);
+    if (invalidRange) download.removeAttribute("href");
+    else download.href = "/api/sniper-journal.xlsx?" + query;
+    download.setAttribute("aria-disabled", String(invalidRange));
+
+    const trades = invalidRange ? [] : (book?.rows || []).filter(row => row.kind === "closed" &&
+        (pair === "all" || pair === row.pair) && (ea === "all" || ea === row.ea) &&
+        (outcome === "all" || outcome === row.outcome))
+        .map(row => ({...row, journal_day: localMode ? journalDeviceDay(row.closed_utc) : row.closed_date || ""}))
+        .filter(row => (!start || (row.journal_day && row.journal_day >= start)) &&
+            (!end || (row.journal_day && row.journal_day <= end)));
+    const {wins, losses, pnl, cash} = journalTotals(trades);
+    const summary = byId("journal-summary");
+    summary.hidden = invalidRange;
+    summary.replaceChildren();
+    addReportItem(summary, "Deal penutupan", String(trades.length));
+    addReportItem(summary, "Profit / Rugi", wins + " / " + losses);
+    addReportItem(summary, "P/L deal keluar", cash);
+    applyPnlColor(summary.lastElementChild, pnl);
+    const rows = byId("journal-rows");
+    rows.replaceChildren();
+    renderJournalDays(rows, trades, localMode);
+    byId("journal-daily").hidden = trades.length === 0;
+    const pairs = (book?.history_pairs || []).filter(code => pair === "all" || code === pair);
+    byId("journal-coverage").textContent = pairs.length
+        ? "Snapshot " + pairs.join(", ") + " · 30 hari terakhir, maks. 100 deal penutupan per pair."
+        : "Menunggu snapshot riwayat MT5 untuk pair ini.";
+    byId("journal-empty").hidden = invalidRange || trades.length > 0;
+}
+
+function openAutomaticJournal({pair = "all", ea = "all"} = {}) {
+    const dialog = byId("automatic-journal");
+    byId("journal-pair").value = pair;
+    byId("journal-ea").value = ea;
+    byId("journal-outcome").value = "all";
+    byId("journal-filters").open = false;
+    dialog.showModal();
+    dialog.querySelector(".journal-scroll").scrollTop = 0;
+    renderAutomaticJournal();
+    void refreshSniperWorkspace();
+}
+
 function renderZoneReactionWorkspace(body, symbol) {
     const snapshot = sniperWorkspace?.zone_reaction?.[symbol.replace("/", "")];
+    const scalper = symbol === "XAU/USD" ? sniperWorkspace?.xau : sniperWorkspace;
+    const account = snapshot?.account?.available ? snapshot.account : scalper;
+    renderSniperAccount(body, account);
+    renderDailyActivity(body, symbol, "Zone Reaction", [
+        ["Entry terisi", snapshot?.account?.entry_count],
+        ["Kandidat Sweep & Reclaim", snapshot?.candidate_count],
+        ["Kandidat Reversal Neckline · riset", snapshot?.neckline_candidate_count],
+    ]);
+    const details = sniperDisclosure("reactionDetails", "Detail EA · " + symbol);
+    body.append(details);
     if (!snapshot?.available) {
-        body.append(sniperDecisionCard("Zone Reaction · " + symbol, [
+        details.append(sniperDecisionCard("Zone Reaction · " + symbol, [
             ["Status feed", "Menunggu snapshot segar dari EA Zone Reaction untuk " + symbol],
         ], "Menunggu data", "wait"));
+        renderSniperOrders(body, symbol, account);
         return;
     }
     const candidate = snapshot.state === "candidate";
-    body.append(sniperDecisionCard("Zone Reaction · " + symbol, [
+    details.append(sniperDecisionCard("Zone Reaction · " + symbol, [
         ["Status", snapshot.status],
         ["Arah", snapshot.side || "Belum ada zona"],
         ["Zona M15", snapshot.band || "Belum tersedia"],
         ["Batas batal", snapshot.invalidation || "Menunggu zona M15"],
         ["Candle M1 tertutup · waktu broker", snapshot.checked_at || "Belum tersedia"],
     ], candidate ? "Kandidat riset" : "Menunggu", candidate ? "pass" : "wait"));
-    body.append(sniperDecisionCard("Kandidat terakhir", snapshot.last_time ? [
+    if (snapshot.limit_status !== undefined) {
+        details.append(sniperDecisionCard("Rencana pending", [
+            ["Mode", "Pratinjau harga · sweep dan reclaim M1"],
+            [snapshot.limit_type || "Retest (Limit)", snapshot.limit_levels],
+            ["Status Limit", snapshot.limit_status || "Menunggu konfirmasi M1"],
+            [snapshot.stop_type || "Break lanjutan (Stop)", snapshot.stop_levels],
+            ["Status Stop", snapshot.stop_status || "Menunggu konfirmasi M1"],
+        ]));
+    }
+    if (snapshot.reversal_status !== undefined) {
+        details.append(sniperDecisionCard("Reversal Neckline · Riset", [
+            ["Status", snapshot.reversal_status], ["Alasan", snapshot.reversal_reason],
+            ["Neckline dan base M15", snapshot.reversal_levels],
+        ]));
+    }
+    appendFirstTouchPreview(details, snapshot);
+    const decision = snapshot.account?.decision;
+    if (decision?.order_status || decision?.last_check) {
+        details.append(sniperDecisionCard("Pemeriksaan order terakhir", [
+            ["Hasil", decision?.order_status], ["Bukti saat diperiksa", decision?.last_check],
+            ["Waktu (UTC)", decision?.checked_at_utc], ["Rencana", decision?.plan],
+        ]));
+    }
+    details.append(sniperDecisionCard("Kandidat terakhir", snapshot.last_time ? [
         ["Arah", snapshot.last_side], ["Waktu broker", snapshot.last_time], ["Zona M15", snapshot.last_band],
         ["Close pemicu M1", snapshot.last_close], ["Batas risiko struktur", snapshot.last_reference],
     ] : [["Status", "Belum ada kandidat pada sesi EA ini"]]));
+    renderSniperOrders(body, symbol, account);
+}
+
+const autoEntryLabels = new Map([
+    ["AUTO DEMO", "Auto Entry ON · DEMO"],
+    ["AUTO OFF", "Auto Entry OFF"],
+    ["ALGO OFF", "Auto OFF · Algo Trading"],
+    ["KILL SWITCH", "Auto OFF · Kill switch"],
+    ["BUKAN DEMO", "Auto OFF · Akun bukan DEMO"],
+    ["AKUN DI LUAR PROFIL", "Auto OFF · Akun di luar profil"],
+    ["MT5 TERPUTUS", "Auto OFF · MT5 terputus"],
+]);
+
+function updateEntryAutoIndicator(indicator, ea, symbol) {
+    const account = ea === "reaction"
+        ? sniperWorkspace?.zone_reaction?.[symbol.replace("/", "")]?.account
+        : symbol === "XAU/USD" ? sniperWorkspace?.xau : sniperWorkspace;
+    const mode = account?.available ? account.decision?.auto_mode : null;
+    indicator.dataset.mode = mode === "AUTO DEMO" ? "on" : autoEntryLabels.has(mode) ? "off" : "unknown";
+    const legacySnapshot = account?.available && mode === undefined;
+    indicator.textContent = autoEntryLabels.get(mode) ?? (legacySnapshot
+        ? "Perlu muat ulang EA"
+        : account?.available ? "Status auto tidak dikenali" : "Menunggu snapshot EA");
+    indicator.title = legacySnapshot
+        ? "Snapshot masih memakai format lama. Muat versi EA terbaru pada chart MT5 untuk membaca status Auto Entry."
+        : "";
 }
 
 function renderEntryWorkspace(body, symbol) {
@@ -780,6 +1126,7 @@ function renderEntryWorkspace(body, symbol) {
     tabs.setAttribute("role", "group");
     tabs.setAttribute("aria-label", "Tampilan pemeriksaan setup");
     const content = document.createElement("div");
+    content.className = "entry-workspace-content";
     const buttons = [];
     function renderView() {
         for (const button of buttons) {
@@ -789,23 +1136,52 @@ function renderEntryWorkspace(body, symbol) {
         if (activeEntryView === "reaction") renderZoneReactionWorkspace(content, symbol);
         else renderSniperWorkspace(content, symbol);
     }
-    for (const [key, label] of [["sniper", "Sniper Scalper"], ["reaction", "Zone Reaction"]]) {
+    for (const [key, label] of entryEAs) {
         const button = document.createElement("button");
         button.type = "button";
-        button.textContent = label;
         button.dataset.entryView = key;
+        const name = document.createElement("span");
+        name.textContent = label;
+        const indicator = document.createElement("span");
+        indicator.className = "ea-auto-state";
+        updateEntryAutoIndicator(indicator, key, symbol);
+        button.append(name, indicator);
         button.addEventListener("click", () => {
+            if (activeEntryView === key) return;
             activeEntryView = key;
+            sniperOrderEA = null;
             renderView();
         });
         tabs.append(button);
         buttons.push(button);
     }
-    body.append(tabs, content);
+    const journal = document.createElement("button");
+    journal.type = "button";
+    journal.className = "journal-launch";
+    journal.textContent = "Lihat jurnal otomatis";
+    journal.setAttribute("aria-haspopup", "dialog");
+    journal.addEventListener("click", () => openAutomaticJournal({
+        pair: sniperOrderScope === "all" ? "all" : symbol.replace("/", ""),
+        ea: sniperOrderEA ?? activeEntryView,
+    }));
+    const actions = document.createElement("div");
+    actions.className = "entry-workspace-actions";
+    actions.append(tabs, journal);
+    body.append(actions, content);
     renderView();
 }
 
 let readingSniperWorkspace = false;
+function renderBoardEntries() {
+    for (const [key, pair, scalper] of [["btc", "BTCUSD", sniperWorkspace],
+        ["xau", "XAUUSD", sniperWorkspace?.xau]]) {
+        const reaction = sniperWorkspace?.zone_reaction?.[pair]?.account;
+        const snapshot = [scalper, reaction].filter(row => row?.available && Number.isInteger(row.pair_entry_count))
+            .sort((a, b) => b.written_at - a.written_at)[0];
+        set("board-entry-" + key, "Entry: " + (snapshot?.pair_entry_count ?? "—"));
+    }
+}
+
 async function refreshSniperWorkspace() {
     if (readingSniperWorkspace) return;
     readingSniperWorkspace = true;
@@ -815,8 +1191,16 @@ async function refreshSniperWorkspace() {
         sniperWorkspace = null;
     } finally {
         readingSniperWorkspace = false;
-        if (activeOfficeRole === "entry" && !document.activeElement?.closest(".sniper-filters select")) {
-            refreshOpenOfficeReport();
+        renderBoardEntries();
+        if (byId("automatic-journal")?.open) renderAutomaticJournal();
+        else if (activeOfficeRole === "entry" && byId("office-report").open) {
+            if (document.activeElement?.closest(".sniper-filters")) {
+                const symbol = byId("office-question-symbol").value;
+                byId("office-report-body").querySelectorAll("[data-entry-view]").forEach(button =>
+                    updateEntryAutoIndicator(button.querySelector(".ea-auto-state"), button.dataset.entryView, symbol));
+            } else {
+                refreshOpenOfficeReport();
+            }
         }
     }
 }
@@ -826,10 +1210,11 @@ function renderZoneReport(body, symbol, value, error) {
     const review = value?.review;
     const zone = review?.entry_zone;
     const last = value?.closed_price;
+    const currency = " " + symbol.split("/")[1];
     const validRange = Number.isFinite(zone?.lower) && Number.isFinite(zone?.upper);
     const relation = validRange && Number.isFinite(last)
-        ? last < zone.lower ? price(zone.lower - last) + " USD di bawah zona"
-            : last > zone.upper ? price(last - zone.upper) + " USD di atas zona" : "Di dalam zona"
+        ? last < zone.lower ? price(zone.lower - last) + currency + " di bawah zona"
+            : last > zone.upper ? price(last - zone.upper) + currency + " di atas zona" : "Di dalam zona"
         : "Belum bisa dibandingkan";
     const invalidation = review?.invalidation;
     const invalidationText = Number.isFinite(invalidation?.price)
@@ -839,9 +1224,9 @@ function renderZoneReport(body, symbol, value, error) {
     const direction = review?.direction === "UP" ? "Naik" : review?.direction === "DOWN" ? "Turun" : "Belum ditentukan";
     const confirmed = status.state === "candidate" && review?.setup && review?.trigger;
     body.append(sniperDecisionCard("Zona pantau · " + symbol, [
-        ["Zona M5", validRange ? price(zone.lower) + " – " + price(zone.upper) + " USD" : "Belum ada zona terpilih"],
+        ["Zona M5", validRange ? price(zone.lower) + " – " + price(zone.upper) + currency : "Belum ada zona terpilih"],
         ["Jenis dan arah", [zone?.type?.replaceAll("_", " "), direction].filter(Boolean).join(" · ")],
-        ["Close terakhir", Number.isFinite(last) ? price(last) + " USD" : "Belum tersedia"],
+        ["Close terakhir", Number.isFinite(last) ? price(last) + currency : "Belum tersedia"],
         ["Posisi terhadap zona", relation],
         ["Level batal", invalidationText],
     ], status.label, status.tone));
@@ -863,7 +1248,6 @@ function renderOfficeReport(role) {
     const config = officeRoles[role] || officeRoles.data;
     const symbol = byId("office-question-symbol").value;
     const xau = symbol === "XAU/USD";
-    const zoneSnapshot = xau ? xauSnapshot : snapshot;
     const marketReport = role === "data" || role === "xau";
     byId("office-report-role").textContent = config.name.toLocaleUpperCase("id-ID");
     byId("office-report-title").textContent = role === "data" ? "Data " + symbol : config.title;
@@ -871,13 +1255,14 @@ function renderOfficeReport(role) {
     const body = byId("office-report-body");
     body.replaceChildren();
     if (role === "entry") {
-        byId("office-report-title").textContent = "Pemeriksaan Setup · " + symbol;
+        byId("office-report-title").textContent = "Pemeriksaan Setup";
         byId("office-report-subtitle").textContent = "Detail EA instrumen terpilih dan ringkasan akun MT5.";
         renderEntryWorkspace(body, symbol);
         return;
     }
     if (role === "zone") {
-        renderZoneReport(body, symbol, zoneSnapshot, !byId(xau ? "xau-analysis-error" : "market-error").hidden);
+        renderZoneReport(body, symbol, xau ? xauSnapshot : snapshot,
+            !byId(xau ? "xau-analysis-error" : "market-error").hidden);
         return;
     }
     const summary = document.createElement("p");
@@ -971,8 +1356,9 @@ function openOfficeReport(role, pair = role === "xau" ? "XAU/USD" : "BTC/USD") {
     else byId("office-question").before(instrument);
     renderOfficeReport(role);
     renderOfficeChat();
-    byId("office-discussion").open = !matchMedia("(max-width: 720px), (max-height: 600px)").matches;
+    byId("office-discussion").open = role === "qwen";
     byId("office-report").showModal();
+    byId("office-report-scroll").scrollTop = 0;
     if (role === "entry") void refreshSniperWorkspace();
     if (role === "xau") void refreshXauAnalysis();
     if (officePairRoles.has(role)) refreshOfficePair(role);
@@ -1035,7 +1421,12 @@ async function submit(question) {
     }
 }
 
-byId("refresh").addEventListener("click", () => { void refresh(); void refreshRuntime(); });
+byId("refresh").addEventListener("click", () => {
+    void refresh();
+    void refreshXauAnalysis();
+    void refreshRuntime();
+    void refreshSniperWorkspace();
+});
 byId("analysis-profile").addEventListener("change", renderProfile);
 renderProfile();
 byId("office-chat-form").addEventListener("submit", event => {
@@ -1048,14 +1439,25 @@ document.querySelectorAll("[data-office-question]").forEach(button => {
 document.querySelectorAll(".desk[data-role]").forEach(desk => {
     desk.addEventListener("click", () => openOfficeReport(desk.dataset.role));
 });
-document.querySelectorAll("[data-zone-pair]").forEach(button => {
-    button.addEventListener("click", () => openOfficeReport("zone", button.dataset.zonePair));
-});
+initMarketPager();
+byId("dashboard-entry").addEventListener("click", () => openOfficeReport("entry"));
+byId("dashboard-journal").addEventListener("click", () => openAutomaticJournal());
 byId("office-report-close").addEventListener("click", closeOfficeReport);
+byId("journal-close").addEventListener("click", () => byId("automatic-journal").close());
+for (const id of ["journal-pair", "journal-ea", "journal-outcome", "journal-from", "journal-to"]) {
+    byId(id).addEventListener("change", renderAutomaticJournal);
+}
+byId("journal-reset-dates").addEventListener("click", () => {
+    byId("journal-from").value = "";
+    byId("journal-to").value = "";
+    renderAutomaticJournal();
+});
+
 byId("office-question-symbol").addEventListener("change", () => {
+    if (activeOfficeRole === "entry") sniperOrderScope = "selected";
     renderOfficeReport(activeOfficeRole);
     if (officePairRoles.has(activeOfficeRole)) {
-        byId("office-report-body").scrollTop = 0;
+        byId("office-report-scroll").scrollTop = 0;
         byId("office-question").value = "";
         renderOfficeChat();
         refreshOfficePair(activeOfficeRole);
@@ -1137,12 +1539,10 @@ async function refreshActivity() {
     try {
         const activity = await api("/api/activity");
         activeRoles = new Set(activity.active);
-        let activeCount = 0;
         for (const desk of document.querySelectorAll("[data-role]")) {
             const role = desk.dataset.role;
             const active = activity.active.includes(role);
             const last = activity.recent.find(event => event.role === role);
-            if (active) activeCount++;
             desk.classList.toggle("working", active);
             if (active) {
                 delete desk.dataset.idle;
@@ -1158,14 +1558,12 @@ async function refreshActivity() {
                 setCharacterStatus(role, deskRestLabels[idle] || "Siaga", idle);
             }
         }
-        set("room-live", activeCount ? activeCount + " meja bekerja" : "Semua meja siaga");
     } catch {
         document.querySelectorAll("[data-role]").forEach(desk => {
             desk.classList.remove("working");
             delete desk.dataset.idle;
             setCharacterStatus(desk.dataset.role, "Status tidak tersedia", "offline");
         });
-        set("room-live", "Aktivitas tidak tersedia");
     } finally {
         pollingActivity = false;
     }
@@ -1507,4 +1905,5 @@ setInterval(() => {
     if (!document.hidden) { void refreshValidation(); void refreshBridge(); }
 }, 20_000);
 
-setInterval(() => { if (!document.hidden && activeOfficeRole === "entry" && byId("office-report").open) void refreshSniperWorkspace(); }, 5000);
+void refreshSniperWorkspace();
+setInterval(() => { if (!document.hidden) void refreshSniperWorkspace(); }, 5000);

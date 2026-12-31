@@ -1,6 +1,6 @@
 // M5 zones and closed M1 rejection with M15/M30/H1 context.
 #property copyright "Multi-Market Desk"
-#property version "1.12"
+#property version "1.15"
 #property strict
 
 #include <Canvas/Canvas.mqh>
@@ -172,6 +172,7 @@ string Response(const Zone &zone,const MqlRates &last,const MqlRates &previous)
   }
 
 #include "SniperWorkspace.mqh"
+#include "SniperLimitPreview.mqh"
 #include "SniperBreakBase.mqh"
 #include "SniperContinuation.mqh"
 
@@ -197,6 +198,7 @@ string g_trends="",g_status="",g_setup="";
 string g_zone_reason="",g_trigger_reason="",g_filter_reason="";
 string g_flip_watch="",g_base_watch="",g_break_watch="Menunggu data M5/M1";
 string g_break_zone="";
+string g_quote_view="",g_touch_view="",g_limit_view="",g_limit_reason="";
 color g_break_color=clrDimGray;
 string g_continuation_watch="",g_continuation_levels="";
 color g_continuation_color=clrDimGray;
@@ -217,34 +219,8 @@ void ExportWorkspace()
              g_zone_reason,g_trigger_reason,g_filter_reason,g_order_status,g_last_check,
              g_last_check_time>0?TimeToString(g_last_check_time,TIME_DATE|TIME_SECONDS):"",
              g_last_plan,g_flip_watch,g_base_watch,g_historyAvailable?"ok":"unavailable",g_break_watch,g_break_zone,
-             g_continuation_watch,g_continuation_levels);
-   for(int i=0;i<PositionsTotal();i++)
-     {
-      ulong ticket=PositionGetTicket(i);
-      if(ticket==0) continue;
-      string symbol=PositionGetString(POSITION_SYMBOL);
-      EntryDetails entry={};
-      string pct="",plannedRisk="",evidence="";
-      if(ReadEntryDetails((ulong)PositionGetInteger(POSITION_IDENTIFIER),symbol,entry) && symbol==_Symbol)
-         ReadEntryMetadata(entry.order,pct,plannedRisk,evidence);
-      string risk=entry.riskKnown?DoubleToString(entry.risk,8):"";
-      FileWrite(file,"position",IntegerToString((long)ticket),PositionGetString(POSITION_SYMBOL),
-                EnumToString((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE)),
-                PositionGetDouble(POSITION_VOLUME),PositionGetDouble(POSITION_PRICE_OPEN),
-                PositionGetDouble(POSITION_SL),PositionGetDouble(POSITION_TP),
-                PositionGetDouble(POSITION_PROFIT)+PositionGetDouble(POSITION_SWAP),risk,pct,plannedRisk,evidence,
-                TimeToString((datetime)PositionGetInteger(POSITION_TIME),TIME_DATE|TIME_SECONDS));
-     }
-   for(int i=0;i<OrdersTotal();i++)
-     {
-      ulong ticket=OrderGetTicket(i);
-      if(ticket==0) continue;
-      FileWrite(file,"pending",IntegerToString((long)ticket),OrderGetString(ORDER_SYMBOL),
-                EnumToString((ENUM_ORDER_TYPE)OrderGetInteger(ORDER_TYPE)),
-                OrderGetDouble(ORDER_VOLUME_CURRENT),OrderGetDouble(ORDER_PRICE_OPEN),
-                OrderGetDouble(ORDER_SL),OrderGetDouble(ORDER_TP),"",PendingEntryRisk());
-     }
-   WriteClosedDeals(file);
+             g_continuation_watch,g_continuation_levels,g_quote_view,g_touch_view,g_limit_view,g_limit_reason,g_dailyEntryCount,g_dailyPairEntryCount,AutoLabel());
+   WriteSniperAccountRows(file);
    FileClose(file);
    FileMove(temp,0,path,FILE_REWRITE);
   }
@@ -258,7 +234,11 @@ string AutoLabel()
   {
    if(!InpAutoTradeEnabled) return "AUTO OFF";
    if(InpKillSwitch) return "KILL SWITCH";
+   if(!MQLInfoInteger(MQL_TESTER) && !TerminalInfoInteger(TERMINAL_CONNECTED)) return "MT5 TERPUTUS";
    if(!IsDemoAccount()) return "BUKAN DEMO";
+   if(InpAllowedDemoLogin<=0 || AccountInfoInteger(ACCOUNT_LOGIN)!=InpAllowedDemoLogin ||
+      AccountInfoString(ACCOUNT_SERVER)!=InpAllowedDemoServer ||
+      AccountInfoString(ACCOUNT_CURRENCY)!="USD") return "AKUN DI LUAR PROFIL";
    if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) ||
       !AccountInfoInteger(ACCOUNT_TRADE_ALLOWED) ||
       !MQLInfoInteger(MQL_TRADE_ALLOWED)) return "ALGO OFF";
@@ -510,7 +490,7 @@ void Panel(string trends,string status,string setup)
    g_trends=trends; g_status=status; g_setup=setup;
    const color ink=C'78,54,34', muted=C'111,88,67', border=C'232,213,184';
    const color green=C'34,110,71', red=C'159,57,48';
-   Tile("CARD",12,24,396,521,C'252,246,234',C'173,132,86');
+   Tile("CARD",12,24,396,613,C'252,246,234',C'173,132,86');
    Tile("HEADER",12,24,396,58,C'75,49,31',C'75,49,31');
    Tile("MARKET_TILE",20,90,380,56,C'255,251,243',border);
    Tile("SIGNAL_TILE",20,153,380,69,C'244,230,207',border);
@@ -556,7 +536,14 @@ void Panel(string trends,string status,string setup)
    Row("WATCH_LEVEL",453,g_break_zone,muted,8);
    Row("WATCH_CONTINUATION",472,"Continuation · "+g_continuation_watch,g_continuation_color,8);
    Row("WATCH_CONTINUATION_LEVELS",489,g_continuation_levels,muted,8);
-   Row("ORDER",520,"Order terakhir: "+StringSubstr(g_order_status,0,44),
+   Tile("LIMIT_TILE",20,519,380,73,C'244,230,207',border);
+   Row("QUOTE_VIEW",524,g_quote_view==""?"Spread · Menunggu quote BID/ASK":g_quote_view,muted,8);
+   Row("LIMIT_TOUCH",540,g_touch_view,muted,8);
+   Row("LIMIT_REASON",556,g_limit_reason,ink,8);
+   Row("LIMIT_VIEW",572,g_limit_view,ink,8);
+   RefreshDailyEntries(MMS_MAGIC,20261232);
+   Row("ENTRY_COUNT",599,DailyEntriesLabel(),g_dailyEntryCount>0?green:muted);
+   Row("ORDER",618,"Order terakhir: "+StringSubstr(g_order_status,0,44),
        StringFind(g_order_status,"ORDER SENT")==0?green:
        (StringFind(g_order_status,"Order OFF")==0 || StringFind(g_order_status,"ORDER FAILED")==0)?red:muted);
    ChartRedraw();
@@ -574,9 +561,31 @@ void DrawZone(const Zone &zone,datetime now)
      }
   }
 
+void PreviewZoneLimit(const Zone &zone,const Zone &zones[],const MqlRates &m5[],
+                      const MqlRates &bar,const MqlTick &quote)
+  {
+   const int side=zone.side;
+   const double near=side==1?zone.high:zone.low;
+   double target=0;
+   for(int i=0;i<ArraySize(zones);i++)
+     {
+      if(zones[i].side==side || !ZoneActive(zones[i],m5)) continue;
+      double edge=side==1?zones[i].low:zones[i].high;
+      if(side*(edge-near)>0 && (target==0 || side*(edge-target)<0)) target=edge;
+     }
+   double tick=SymbolInfoDouble(_Symbol,SYMBOL_TRADE_TICK_SIZE);
+   double distance=SymbolInfoInteger(_Symbol,SYMBOL_TRADE_STOPS_LEVEL)*_Point;
+   g_touch_view=SniperWickContact(side,zone.low,zone.high,zone.ready,bar);
+   if(SymbolInfoInteger(_Symbol,SYMBOL_CHART_MODE)!=SYMBOL_CHART_MODE_BID)
+     { g_limit_reason="Butuh struktur candle Bid"; return; }
+   g_limit_view=SniperLimitLevels(side,near,side==1?zone.low:zone.high,target,quote,tick,distance,
+                                  SNIPER_MAX_SPREAD,g_limit_reason);
+  }
+
 void Scan()
   {
    g_zone_reason=""; g_trigger_reason=""; g_filter_reason="";
+   g_quote_view=""; g_touch_view=""; g_limit_view=""; g_limit_reason="";
    g_flip_watch=""; g_base_watch="";
    ObjectsDeleteAll(0,PREFIX+"ZONE");
    MqlDateTime date={};
@@ -616,6 +625,7 @@ void Scan()
    if(atr<=0 || !SymbolInfoTick(_Symbol,quote) || quote.bid<=0 || quote.ask<=quote.bid ||
       now<quote.time || now-quote.time>10 || now-m1[0].time>=120)
      { Panel(trends,"Menunggu quote dan candle segar","Setup belum dinilai"); return; }
+   g_quote_view=SniperQuoteText(quote);
    Zone zones[];
    MapZones(m5,atr,zones);
    Zone flips[],bases[];
@@ -638,6 +648,7 @@ void Scan()
       if(nearest>=0)
         {
          DrawZone(zones[nearest],now);
+         PreviewZoneLimit(zones[nearest],zones,m5,m1[0],quote);
          g_zone_reason="Pantau: "+zones[nearest].kind+" M5";
         }
       g_trigger_reason="Pemicu M1 belum terkonfirmasi";
@@ -646,6 +657,7 @@ void Scan()
      }
    Zone zone=zones[selected];
    DrawZone(zone,now);
+   PreviewZoneLimit(zone,zones,m5,m1[0],quote);
    int side=zone.side;
    int opposition=(t15==-side?1:0)+(t30==-side?1:0)+(t60==-side?1:0);
    string context=t5==side?"Continuation":t5==-side?"Reversal":"Transisi";

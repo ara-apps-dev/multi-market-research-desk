@@ -9,8 +9,10 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 import sqlite3
 import time
+from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from analysis.fresh_market import FreshMarket, MarketDataUnavailable, SOURCE
+from analysis.fresh_market import FreshMarket, MarketDataUnavailable, PAIRS, SOURCE
 from analysis.local_qwen import LocalOllama, REASONS, render_answer
 from analysis.stage8 import analyze_context, build_diagnostic
 from dashboard.mt5_bridge import SnapshotPublisher
@@ -21,6 +23,7 @@ from dashboard.multi_source import build_comparison
 from dashboard.m1_scanner import scan_m1
 from dashboard.scalp_research import read_scalp_status
 from dashboard.original_setup import read_original_setups
+from dashboard.order_journal import journal_date, journal_workbook, order_book
 from dashboard.qwen_review import ProactiveReview
 from dashboard.source_archive import append_observation
 from dashboard.validation_progress import read_progress
@@ -43,7 +46,7 @@ STATIC = {
     "/office-poses.png": ("assets/office_directional_poses.png", "image/png"),
     "/office-snacks.png": ("assets/office_snack_sprite_sheet.png", "image/png"),
 }
-def read_sniper_workspace(files, *, xau=False):
+def read_sniper_workspace(files, *, xau=False, reaction=False):
     import csv
     import math
     import time
@@ -60,6 +63,9 @@ def read_sniper_workspace(files, *, xau=False):
         return empty
     try:
         filename = "sniper_xau_workspace.csv" if xau else "sniper_workspace.csv"
+        if reaction:
+            symbol = "XAUUSD" if xau else "BTCUSD"
+            filename = f"sniper_zone_reaction_account_{symbol}.csv"
         with (Path(files) / filename).open(encoding="utf-8", newline="") as stream:
             rows = csv.reader(stream)
             schema, _stamp, currency, balance, equity, pnl, trends, status, setup, count, *decision = next(rows)
@@ -90,10 +96,18 @@ def read_sniper_workspace(files, *, xau=False):
             return empty
         fields = ("zone", "trigger", "filter", "order_status", "last_check", "checked_at_utc",
                   "plan", "flip_watch", "base_watch", "history_status", "break_watch", "break_zone",
-                  "continuation_watch", "continuation_levels")
-        return dict(decision=dict(zip(fields, decision)), available=True, currency=currency, balance=amounts[0], equity=amounts[1],
+                  "continuation_watch", "continuation_levels",
+                  "quote_view", "touch_view", "first_limit", "first_reason", "entry_count", "pair_entry_count",
+                  "auto_mode")
+        decision_data = dict(zip(fields, decision))
+        counts = {}
+        for field in ("entry_count", "pair_entry_count"):
+            value = decision_data.pop(field, "")
+            counts[field] = int(value) if value.isascii() and value.isdecimal() else None
+        return dict(decision=decision_data, available=True, currency=currency, balance=amounts[0], equity=amounts[1],
                     pnl=amounts[2], trends=trends, status=status, setup=setup,
-                    count=int(count), orders=orders)
+                    count=int(count), orders=orders, written_at=written_at,
+                    snapshot_pair="XAUUSD" if xau else "BTCUSD", **counts)
     except (OSError, ValueError, StopIteration, csv.Error):
         return empty
 
@@ -115,14 +129,48 @@ def read_zone_reaction(files, symbol):
         return empty
     fields = ("status", "side", "band", "invalidation", "checked_at", "last_side",
               "last_time", "last_band", "last_close", "last_reference")
-    if (schema != "zone-reaction-v1" or pair != symbol or len(values) != len(fields)
+    pending_fields = ("limit_type", "limit_levels", "limit_status", "stop_type", "stop_levels", "stop_status")
+    reversal_fields = ("reversal_status", "reversal_reason", "reversal_levels")
+    preview_fields = ("quote_view", "touch_view", "first_limit", "first_reason")
+    snapshot_fields = fields + pending_fields + reversal_fields + preview_fields
+    count_fields = ("candidate_count", "neckline_candidate_count")
+    valid_lengths = {len(fields), len(fields + pending_fields), len(fields + pending_fields + reversal_fields),
+                     len(snapshot_fields), len(snapshot_fields + count_fields)}
+    if (schema != "zone-reaction-v1" or pair != symbol or len(values) not in valid_lengths
             or state not in {"waiting_data", "waiting_zone", "watching", "candidate"}):
         return empty
-    return dict(zip(fields, values), available=True, state=state)
+    snapshot = dict(zip(snapshot_fields, values), available=True, state=state)
+    for key, value in zip(count_fields, values[len(snapshot_fields):]):
+        try:
+            count = int(value)
+        except ValueError:
+            continue
+        if count >= 0:
+            snapshot[key] = count
+    return snapshot
 
 
 DEFAULT_SYMBOL = "BTC/USD"
+EXTRA_ZONE_SYMBOLS = tuple(symbol for symbol in PAIRS if symbol != DEFAULT_SYMBOL)
+OFFICE_SYMBOLS = (DEFAULT_SYMBOL, "XAU/USD", *EXTRA_ZONE_SYMBOLS)
 MAX_BODY = 8192
+
+
+def research_snapshot(context, diagnostic):
+    review = diagnostic["entry_review"]
+    return {
+        "source": SOURCE,
+        "asof_utc": context.asof_utc,
+        "symbol": context.symbol,
+        "closed_price": context.last_close("1m"),
+        "timeframes": diagnostic["timeframes"],
+        "closes": context.frames["1m"][["timestamp", "close"]].tail(90).values.tolist(),
+        "review": review,
+        "reversal": diagnostic.get("reversal"),
+        "reason_labels": [REASONS.get(code, code) for code in review["reason_codes"]],
+        "m1_scan": scan_m1(context.frames["1m"]),
+        "order_execution": "OFF",
+    }
 
 
 class Workspace:
@@ -139,6 +187,9 @@ class Workspace:
         self._validation_at = 0.0
         self._cached_analysis = None
         self._market_lock = Lock()
+        self._zone_lock = Lock()
+        self._zone_feeds = {symbol: FreshMarket() for symbol in EXTRA_ZONE_SYMBOLS}
+        self._zone_snapshots = {}
         self._question_lock = Lock()
         self._activity_lock = Lock()
         self._active = set()
@@ -204,24 +255,7 @@ class Workspace:
                     analysis = analyze_context(context)
                 with self._working("entry"):
                     diagnostic = build_diagnostic(analysis)
-                review = diagnostic["entry_review"]
-                m1_scan = scan_m1(context.frames["1m"])
-                self._snapshot = {
-                    "source": SOURCE,
-                    "asof_utc": context.asof_utc,
-                    "symbol": context.symbol,
-                    "closed_price": context.last_close("1m"),
-                    "timeframes": diagnostic["timeframes"],
-                    "closes": context.frames["1m"][["timestamp", "close"]]
-                    .tail(90).values.tolist(),
-                    "review": review,
-                    "reversal": diagnostic.get("reversal"),
-                    "reason_labels": [
-                        REASONS.get(code, code) for code in review["reason_codes"]
-                    ],
-                    "m1_scan": m1_scan,
-                    "order_execution": "OFF",
-                }
+                self._snapshot = research_snapshot(context, diagnostic)
                 self._cached_context = context
                 self._cached_analysis = analysis
             if self.publisher:
@@ -233,6 +267,15 @@ class Workspace:
                 except (OSError, ValueError) as exc:
                     self.publisher.fail(str(exc))
             return self._snapshot
+
+    def extra_zone_snapshot(self, symbol):
+        with self._zone_lock:
+            context = self._zone_feeds[symbol].context(symbol)
+            cached_context, snapshot = self._zone_snapshots.get(symbol, (None, None))
+            if context is not cached_context:
+                snapshot = research_snapshot(context, build_diagnostic(analyze_context(context)))
+                self._zone_snapshots[symbol] = (context, snapshot)
+            return snapshot
 
     def bridge_status(self):
         if self.publisher is None:
@@ -366,7 +409,7 @@ class Workspace:
         return state
 
     def answer(self, question, symbol=DEFAULT_SYMBOL):
-        if "sniper" in question.casefold():
+        if "sniper" in question.casefold() and symbol in (DEFAULT_SYMBOL, "XAU/USD"):
             status = read_sniper_workspace(self.mt5_files, xau=symbol == "XAU/USD")
             answer = (" ".join((status["status"], status["setup"], status["trends"]))
                       if status["available"] else "Snapshot EA Sniper belum tersedia atau sudah basi.")
@@ -378,8 +421,10 @@ class Workspace:
                 snapshot = self.xau_analysis()
             elif symbol == DEFAULT_SYMBOL:
                 snapshot = self.snapshot()
+            elif symbol in EXTRA_ZONE_SYMBOLS:
+                snapshot = self.extra_zone_snapshot(symbol)
             else:
-                raise ValueError("Pilih BTC/USD atau XAU/USD.")
+                raise ValueError("Pair tidak tersedia untuk analisa zona.")
             review = snapshot["review"]
             with self._working("qwen"):
                 topics = self.model.select_topics(question, review, has_plan=False)
@@ -431,9 +476,11 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, status, value):
         return self._send(status, "application/json", json.dumps(value, allow_nan=False).encode())
 
-    def _send(self, status, media, data):
+    def _send(self, status, media, data, *, attachment=None):
         self.send_response(status)
-        self.send_header("Content-Type", f"{media}; charset=utf-8")
+        self.send_header("Content-Type", media if attachment else f"{media}; charset=utf-8")
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -469,12 +516,70 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, self.server.workspace.broker_profiles())
         if self.path == "/api/original-setups":
             return self._json(200, read_original_setups(self.server.workspace.mt5_files))
-        if self.path == "/api/sniper-workspace":
+        request = urlsplit(self.path)
+        if request.path == "/api/zone-pairs":
+            return self._json(200, {"pairs": EXTRA_ZONE_SYMBOLS})
+        if request.path == "/api/zone-market":
+            symbol = parse_qs(request.query).get("pair", [""])[0]
+            if symbol not in EXTRA_ZONE_SYMBOLS:
+                return self._json(400, {"error": "Pair tidak tersedia untuk analisa zona."})
+            try:
+                return self._json(200, self.server.workspace.extra_zone_snapshot(symbol))
+            except MarketDataUnavailable as exc:
+                return self._market_error(exc)
+        if request.path in {"/api/sniper-workspace", "/api/sniper-journal.xlsx"}:
             files = self.server.workspace.mt5_files
-            return self._json(200, read_sniper_workspace(files) |
-                              {"xau": read_sniper_workspace(files, xau=True),
-                               "zone_reaction": {symbol: read_zone_reaction(files, symbol)
-                                                 for symbol in ("BTCUSD", "XAUUSD")}})
+            btc = read_sniper_workspace(files)
+            xau = read_sniper_workspace(files, xau=True)
+            reactions = {
+                symbol: read_zone_reaction(files, symbol) |
+                {"account": read_sniper_workspace(files, xau=symbol == "XAUUSD", reaction=True)}
+                for symbol in ("BTCUSD", "XAUUSD")
+            }
+            accounts = (btc, xau, *(row["account"] for row in reactions.values()))
+            broker_zone = None
+            if any(account["available"] for account in accounts):
+                servers = {profile.get("account_server") for profile in read_broker_profiles(files)["profiles"]
+                           if profile.get("account_server")}
+                if servers == {"FBS-Demo"}:
+                    # FBS MetaTrader follows the EET/EEST clock with European DST rules.
+                    try:
+                        broker_zone = ZoneInfo("Europe/Helsinki")
+                    except ZoneInfoNotFoundError:
+                        pass
+            book = order_book(*accounts, broker_zone=broker_zone)
+            if request.path == "/api/sniper-workspace":
+                return self._json(200, btc | {"xau": xau, "zone_reaction": reactions, "order_book": book})
+            filters = parse_qs(request.query)
+            pair = filters.get("pair", ["all"])[0]
+            ea = filters.get("ea", ["all"])[0]
+            outcome = filters.get("outcome", ["all"])[0]
+            start = filters.get("from", [""])[0]
+            end = filters.get("to", [""])[0]
+            if ((start and not journal_date(start)) or (end and not journal_date(end))
+                    or (start and end and start > end)):
+                return self._json(400, {"error": "Rentang tanggal jurnal tidak valid."})
+            try:
+                local_zone = ZoneInfo(filters["tz"][0]) if "tz" in filters else None
+            except (ValueError, ZoneInfoNotFoundError):
+                return self._json(400, {"error": "Zona waktu jurnal tidak valid."})
+            trades = []
+            for row in book["rows"]:
+                if (row["kind"] != "closed" or (pair != "all" and row["pair"] != pair)
+                        or (ea != "all" and row["ea"] != ea) or (outcome != "all" and row["outcome"] != outcome)):
+                    continue
+                day = row["closed_date"]
+                if local_zone:
+                    local_close = (datetime.fromisoformat(row["closed_utc"]).astimezone(local_zone)
+                                   if row["closed_utc"] else None)
+                    day = local_close.date().isoformat() if local_close else None
+                    row = row | {"closed_local": local_close.isoformat(sep=" ") if local_close else ""}
+                if (start and (not day or day < start)) or (end and (not day or day > end)):
+                    continue
+                trades.append(row)
+            return self._send(200, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                              journal_workbook(trades, local_zone.key if local_zone else None),
+                              attachment="jurnal-otomatis-mt5.xlsx")
         if self.path == "/api/scalp-research":
             return self._json(200, read_scalp_status(self.server.workspace.mt5_files))
         if self.path == "/api/demo-pilot":
@@ -538,8 +643,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": "Pertanyaan JSON tidak valid."})
         if not isinstance(question, str) or not 1 <= len(question.strip()) <= 1000:
             return self._json(400, {"error": "Pertanyaan harus berisi 1–1000 karakter."})
-        if symbol not in (DEFAULT_SYMBOL, "XAU/USD"):
-            return self._json(400, {"error": "Pilih BTC/USD atau XAU/USD."})
+        if symbol not in OFFICE_SYMBOLS:
+            return self._json(400, {"error": "Pair tidak tersedia untuk analisa zona."})
         try:
             return self._json(200, self.server.workspace.answer(question.strip(), symbol))
         except WorkspaceBusy as exc:
