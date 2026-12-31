@@ -118,14 +118,20 @@ remain required.
 Ekspor 90 hari juga tersedia, tetapi MT5 menyimpan waktu candle dalam waktu server broker. Dataset 90 hari ini mencakup perpindahan DST Eropa; konversi offset historis harus diverifikasi sebelum dipakai untuk replay UTC. Ekspor 30 hari saat ini tidak melintasi transisi DST terakhir dan menjadi langkah historis pertama.
 
 
-### Sniper Scalper
+### Sniper Scalper BTCUSD
 
-Compile `SniperScalperEA.mq5` in MetaEditor, then attach it to a BTCUSD chart.
+Compile `SniperScalperBTCEA.mq5` in MetaEditor, then attach it to a BTCUSD chart. It replaces `SniperScalperEA` on that chart.
 The EA evaluates M5 zones with M1 confirmation and M15/M30/H1 context.
-Candle pattern boxes are shown on M1.
+Candle pattern boxes are shown on M1. Both Sniper panels show Break–Base–Retest as research, with status, invalidation and a dotted zone on the chart. This watch uses closed M5 and M1 candles and never supplies an order trigger. Both EA sources use `SniperWorkspace.mqh` and `SniperBreakBase.mqh` from the same directory.
 
 Sniper Scalper 1.05 adds a DEMO-only auto-entry path. Inputs: `InpAutoTradeEnabled=true`, `InpKillSwitch=false`, hard daily net-loss cap `InpDailyLossLimitUSD=10`, per-trade equity cap `InpRiskPerTradePct=10`, allowlisted login `107098587` and server `FBS-Demo`. Each candidate is checked in order: signal bar, auto switch, kill switch, DEMO mode, login/server/USD/BTCUSD allowlist, terminal/account/MQL trade permission, no open position or order, one-entry-per-signal-bar (global variable), daily net loss from account deal history, fresh quote (<=10s), broker spec, spread, stop distance, min-lot cost-aware risk vs remaining daily budget and per-trade cap, net reward vs risk, free margin, FOK availability and `OrderCheck`. A failed check blocks the entry and is logged; any pass sends one market order with broker SL/TP from the nearest opposing zone via `CTrade`. Decisions append to `MQL5/Files/sniper_events.csv`. The panel shows the auto mode and last order status. Algo Trading must be ON in the terminal; set `InpKillSwitch=true` to block new entries. The EA never trades non-DEMO accounts.
 
 With the dashboard pointed at the terminal's `MQL5/Files` directory, open
 **Pemeriksa Entry** to see EA details, account metrics and the filterable
 positions and pending orders list.
+
+### Sniper Scalper XAUUSD
+
+Compile `SniperScalperXAUEA.mq5` in MetaEditor, then attach it to an XAUUSD chart. It shares the M5 zones, M1 confirmation and M15/M30/H1 context of the BTC version but uses its own snapshot (`sniper_xau_workspace.csv`), journal (`sniper_xau_events.csv`) and spread input `InpMaxSpreadPrice=0.60` in price distance.
+
+Sniper Scalper XAUUSD 1.01 adds the same DEMO-only auto-entry path (magic 20261231): `InpAutoTradeEnabled=true`, `InpKillSwitch=false`, hard daily net-loss cap `InpDailyLossLimitUSD=10`, per-trade equity cap `InpRiskPerTradePct=10`, allowlist login `107098587`, server `FBS-Demo`, currency USD, symbol `XAUUSD`. All BTC gates apply, with the duplicate guard stored as `MM_SNIPER_XAU_LAST_BAR_XAUUSD`. The $10 daily cap is measured on the whole account deal history, so BTCUSD and XAUUSD losses share the same daily budget. On the $10 demo account, XAUUSD min lot 0.01 (1 oz) has roughly $0.74 round-trip spread cost against a $1 per-trade cap, so most candidates will be blocked by the risk or net-reward gates by design. Algo Trading must be ON; `InpKillSwitch=true` blocks new entries; non-DEMO accounts are never traded.

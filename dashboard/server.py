@@ -43,18 +43,26 @@ STATIC = {
     "/office-poses.png": ("assets/office_directional_poses.png", "image/png"),
     "/office-snacks.png": ("assets/office_snack_sprite_sheet.png", "image/png"),
 }
-def read_sniper_workspace(files):
+def read_sniper_workspace(files, *, xau=False):
     import csv
     import math
     import time
+
+    def nonnegative(value):
+        try:
+            amount = float(value)
+        except (TypeError, ValueError):
+            return None
+        return amount if math.isfinite(amount) and amount >= 0 else None
 
     empty = {"available": False, "orders": []}
     if files is None:
         return empty
     try:
-        with (Path(files) / "sniper_workspace.csv").open(encoding="utf-8", newline="") as stream:
+        filename = "sniper_xau_workspace.csv" if xau else "sniper_workspace.csv"
+        with (Path(files) / filename).open(encoding="utf-8", newline="") as stream:
             rows = csv.reader(stream)
-            schema, _stamp, currency, balance, equity, pnl, trends, status, setup, count = next(rows)
+            schema, _stamp, currency, balance, equity, pnl, trends, status, setup, count, *decision = next(rows)
             if schema != "sniper-v1":
                 return empty
             # MT5 writes datetime fields as terminal-local text. Use the
@@ -65,19 +73,52 @@ def read_sniper_workspace(files):
             if not 0 <= time.time() - written_at <= 20:
                 return empty
             orders = []
-            for kind, ticket, pair, side, lots, price, sl, tp, profit in rows:
-                if kind not in {"position", "pending"} or not ticket.isdecimal():
+            for kind, ticket, pair, side, lots, price, sl, tp, profit, *extra in rows:
+                if kind not in {"position", "pending", "closed"} or not ticket.isdecimal():
                     return empty
+                risk, pct, planned_risk, evidence, opened, outcome, exit_price, closed, position = (
+                    extra + [""] * 9
+                )[:9]
                 orders.append(dict(kind=kind, ticket=ticket, pair=pair, side=side,
-                                   lots=lots, price=price, sl=sl, tp=tp, profit=profit))
+                                   lots=lots, price=price, sl=sl, tp=tp, profit=profit,
+                                   entry_risk=nonnegative(risk), risk_pct=nonnegative(pct),
+                                   planned_risk=nonnegative(planned_risk), evidence=evidence,
+                                   opened=opened, outcome=outcome, exit_price=exit_price,
+                                   closed=closed, position=position))
         amounts = [float(value) for value in (balance, equity, pnl)]
         if not all(math.isfinite(value) for value in amounts):
             return empty
-        return dict(available=True, currency=currency, balance=amounts[0], equity=amounts[1],
+        fields = ("zone", "trigger", "filter", "order_status", "last_check", "checked_at_utc",
+                  "plan", "flip_watch", "base_watch", "history_status", "break_watch", "break_zone",
+                  "continuation_watch", "continuation_levels")
+        return dict(decision=dict(zip(fields, decision)), available=True, currency=currency, balance=amounts[0], equity=amounts[1],
                     pnl=amounts[2], trends=trends, status=status, setup=setup,
                     count=int(count), orders=orders)
     except (OSError, ValueError, StopIteration, csv.Error):
         return empty
+
+
+def read_zone_reaction(files, symbol):
+    import csv
+    import os
+
+    empty = {"available": False}
+    if files is None or symbol not in {"BTCUSD", "XAUUSD"}:
+        return empty
+    path = Path(files) / f"sniper_zone_reaction_{symbol}.csv"
+    try:
+        with path.open(encoding="utf-8", newline="") as stream:
+            if not 0 <= time.time() - os.fstat(stream.fileno()).st_mtime <= 20:
+                return empty
+            schema, pair, state, *values = next(csv.reader(stream))
+    except (OSError, ValueError, StopIteration, csv.Error):
+        return empty
+    fields = ("status", "side", "band", "invalidation", "checked_at", "last_side",
+              "last_time", "last_band", "last_close", "last_reference")
+    if (schema != "zone-reaction-v1" or pair != symbol or len(values) != len(fields)
+            or state not in {"waiting_data", "waiting_zone", "watching", "candidate"}):
+        return empty
+    return dict(zip(fields, values), available=True, state=state)
 
 
 DEFAULT_SYMBOL = "BTC/USD"
@@ -326,10 +367,7 @@ class Workspace:
 
     def answer(self, question, symbol=DEFAULT_SYMBOL):
         if "sniper" in question.casefold():
-            if symbol != DEFAULT_SYMBOL:
-                return {"answer": "Sniper Scalper belum tersedia untuk " + symbol + ".",
-                        "order_execution": "OFF"}
-            status = read_sniper_workspace(self.mt5_files)
+            status = read_sniper_workspace(self.mt5_files, xau=symbol == "XAU/USD")
             answer = (" ".join((status["status"], status["setup"], status["trends"]))
                       if status["available"] else "Snapshot EA Sniper belum tersedia atau sudah basi.")
             return {"answer": answer, "order_execution": "OFF"}
@@ -432,7 +470,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/original-setups":
             return self._json(200, read_original_setups(self.server.workspace.mt5_files))
         if self.path == "/api/sniper-workspace":
-            return self._json(200, read_sniper_workspace(self.server.workspace.mt5_files))
+            files = self.server.workspace.mt5_files
+            return self._json(200, read_sniper_workspace(files) |
+                              {"xau": read_sniper_workspace(files, xau=True),
+                               "zone_reaction": {symbol: read_zone_reaction(files, symbol)
+                                                 for symbol in ("BTCUSD", "XAUUSD")}})
         if self.path == "/api/scalp-research":
             return self._json(200, read_scalp_status(self.server.workspace.mt5_files))
         if self.path == "/api/demo-pilot":

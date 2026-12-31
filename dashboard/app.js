@@ -68,17 +68,31 @@ function setRoomFeed(pair, snapshotValue, error) {
     set("room-feed-" + pair, prefix + status);
 }
 
+function zoneReviewStatus(value, hasError = false) {
+    const review = value?.review;
+    if (hasError || (value?.data_status && value.data_status !== "OK") ||
+        review?.reason_codes?.includes("MISSING_OR_STALE_DATA")) {
+        return {label: "Cek data", state: "error", tone: "hold"};
+    }
+    switch (review?.decision) {
+    case "CANDIDATE": return {label: "Kandidat riset", state: "candidate", tone: "pass"};
+    case "WAIT": return {label: "Menunggu", state: "wait", tone: "wait"};
+    case "SKIP": return {label: "Dilewati", state: "skip", tone: "hold"};
+    default: return {label: "Memuat", state: "loading", tone: "wait"};
+    }
+}
+
 function setBoardSetup(pair, value, error) {
     const board = byId("board-setup-" + pair);
-    const decision = value?.review?.decision;
-    const needsData = error || (pair === "xau" && value && value.data_status !== "OK") ||
-        value?.review?.reason_codes?.includes("MISSING_OR_STALE_DATA");
-    let status = "loading";
-    if (needsData) status = "error";
-    else if (["CANDIDATE", "WAIT", "SKIP"].includes(decision)) status = decision.toLowerCase();
-    const labels = {loading: "Memuat", error: "Cek data", candidate: "Kandidat", wait: "Menunggu", skip: "SKIP"};
-    board.dataset.status = status;
-    board.textContent = labels[status];
+    const status = zoneReviewStatus(value, Boolean(error));
+    board.dataset.status = status.state;
+    board.textContent = status.label;
+    const review = value?.review;
+    const direction = review?.direction === "UP" ? "Naik" : review?.direction === "DOWN" ? "Turun" : "";
+    const context = status.state === "error" ? "Feed perlu dicek" :
+        review?.entry_zone ? "Zona M5" + (direction ? " · " + direction : "") :
+        value?.asof_utc ? timeLabel(value.asof_utc, true) + " WITA" : "Riset zona";
+    set("board-context-" + pair, context);
     board.title = value?.reason_labels?.join(" ") || (error ? "Data terbaru belum bisa dibaca." : "");
 }
 
@@ -497,8 +511,12 @@ function refreshOpenOfficeReport() {
     if (!byId("office-report").open) return;
     const body = byId("office-report-body");
     const top = body.scrollTop;
+    const entryView = document.activeElement?.dataset.entryView;
     renderOfficeReport(activeOfficeRole);
     body.scrollTop = top;
+    if (entryView) {
+        body.querySelector(`[data-entry-view="${entryView}"]`)?.focus({preventScroll: true});
+    }
 }
 
 function appendProactiveReview(body, symbols) {
@@ -547,8 +565,9 @@ async function refreshProactiveReviews() {
 
 let originalSetups = [];
 let sniperWorkspace = null;
+let activeEntryView = "sniper";
 let sniperOrderFilter = "all";
-let sniperPairFilter = "";
+const hiddenSniperTickets = new Map();
 
 const sniperExpanded = {details: false, orders: false};
 
@@ -571,19 +590,42 @@ function sniperDisclosure(key, label, count) {
     return section;
 }
 
+function sniperDecisionCard(heading, rows, status, tone) {
+    const section = document.createElement("section");
+    section.className = "sniper-decision-card";
+    const header = document.createElement("header");
+    const title = document.createElement("h3");
+    title.textContent = heading;
+    header.append(title);
+    if (status) {
+        const badge = document.createElement("span");
+        badge.className = "sniper-decision-status";
+        badge.dataset.tone = tone;
+        badge.textContent = status;
+        header.append(badge);
+    }
+    const grid = document.createElement("dl");
+    grid.className = "report-grid";
+    for (const [label, value] of rows) {
+        if (value) addReportItem(grid, label, value);
+    }
+    section.append(header, grid);
+    return section;
+}
+
 function renderSniperWorkspace(body, symbol) {
-    const live = sniperWorkspace;
-    const supported = symbol === "BTC/USD";
+    const live = symbol === "XAU/USD" ? sniperWorkspace?.xau : sniperWorkspace;
+    const account = live?.available ? live : [sniperWorkspace, sniperWorkspace?.xau].find(row => row?.available);
     const info = document.createElement("dl");
     info.className = "report-grid";
     const accountRows = [
-        ["Saldo akun", live?.balance],
-        ["Ekuitas akun", live?.equity],
-        ["P/L mengambang akun", live?.pnl],
+        ["Saldo akun", account?.balance],
+        ["Ekuitas akun", account?.equity],
+        ["P/L mengambang akun", account?.pnl],
     ];
     for (const [label, value] of accountRows) {
-        addReportItem(info, label, live?.available
-            ? priceFormat.format(value) + " " + live.currency
+        addReportItem(info, label, account?.available
+            ? priceFormat.format(value) + " " + account.currency
             : "Menunggu data akun MT5");
     }
     body.append(info);
@@ -591,58 +633,176 @@ function renderSniperWorkspace(body, symbol) {
     const details = sniperDisclosure("details", "Detail EA · " + symbol);
     const detailsGrid = document.createElement("dl");
     detailsGrid.className = "report-grid";
-    if (!supported) {
-        addReportItem(detailsGrid, "Status EA", "Sniper Scalper belum tersedia untuk " + symbol);
-    } else if (!live?.available) {
-        addReportItem(detailsGrid, "Status EA", "Menunggu snapshot EA Sniper BTC/USD");
+    if (!live?.available) {
+        addReportItem(detailsGrid, "Status EA", "Menunggu snapshot EA Sniper " + symbol);
     } else {
-        addReportItem(detailsGrid, "Status EA", live.status);
-        addReportItem(detailsGrid, "Kandidat hari ini", String(live.count));
-        addReportItem(detailsGrid, "Tren", live.trends);
-        addReportItem(detailsGrid, "Setup", live.setup);
+        const decision = live.decision || {};
+        const tone = live.status.startsWith("Kandidat") ? "pass" :
+            live.status.startsWith("Tahan") ? "hold" : "wait";
+        details.append(sniperDecisionCard("Setup saat ini", [
+            ["Status", live.status], ["Setup", live.setup], ["Zona M5", decision.zone],
+            ["Bukti M1", decision.trigger], ["Tren M5–H1", live.trends],
+            ["Alasan filter", decision.filter], ["Kandidat hari ini", String(live.count)],
+        ], {pass: "Lolos filter", hold: "Ditahan", wait: "Menunggu"}[tone], tone));
+        if (decision.flip_watch || decision.base_watch || decision.break_watch || decision.continuation_watch) {
+            details.append(sniperDecisionCard("Pantauan riset M5", [
+                ["S/R flip", decision.flip_watch], ["Supply & Demand", decision.base_watch],
+                ["Break–base–retest", decision.break_watch], ["Swing dan batas base", decision.break_zone],
+                ["Continuation M5 → M1", decision.continuation_watch], ["Level continuation", decision.continuation_levels],
+            ]));
+        }
+        if (decision.order_status || decision.last_check) {
+            details.append(sniperDecisionCard(symbol === "XAU/USD" ? "Kandidat XAU terakhir" : "Pemeriksaan order terakhir", [
+                ["Hasil", decision.order_status], ["Bukti saat diperiksa", decision.last_check],
+                ["Waktu (UTC)", decision.checked_at_utc], ["Rencana", decision.plan],
+            ]));
+        }
     }
-    details.append(detailsGrid);
+    if (detailsGrid.childElementCount) details.append(detailsGrid);
     body.append(details);
-    if (!live?.available) return;
+    if (!account?.available) return;
 
-    const section = sniperDisclosure("orders", "Posisi & Pending Order", live.orders.length);
+    const pairCode = symbol.replace("/", "");
+    const pairOrders = account.orders.filter(row => row.pair === pairCode);
+    const section = sniperDisclosure("orders", "Posisi, Pending & Riwayat · " + symbol, pairOrders.length);
     const filters = document.createElement("div");
     filters.className = "sniper-filters";
     const filter = document.createElement("select");
     filter.setAttribute("aria-label", "Jenis order");
-    filter.append(new Option("Semua posisi & order", "all"), new Option("Posisi terbuka", "position"),
-                  new Option("Pending order", "pending"));
+    filter.append(new Option("Semua order", "all"), new Option("Posisi terbuka", "position"),
+                  new Option("Pending order", "pending"), new Option("Riwayat penutupan", "closed"),
+                  new Option("Kena TP", "DEAL_REASON_TP"), new Option("Kena SL", "DEAL_REASON_SL"));
     filter.value = sniperOrderFilter;
-    const pair = document.createElement("select");
-    pair.setAttribute("aria-label", "Filter simbol");
-    pair.append(new Option("Semua simbol", ""));
-    for (const symbol of [...new Set(live.orders.map(row => row.pair))].sort()) {
-        pair.append(new Option(symbol, symbol));
-    }
-    if (sniperPairFilter && ![...pair.options].some(option => option.value === sniperPairFilter)) {
-        pair.append(new Option(sniperPairFilter, sniperPairFilter));
-    }
-    pair.value = sniperPairFilter;
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.textContent = "Clear All";
+    clear.title = "Sembunyikan semua tiket " + symbol + " dari daftar";
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.textContent = "Tampilkan kembali";
+    const history = document.createElement("p");
+    history.className = "sniper-history-note";
+    history.textContent = live?.decision?.history_status === "ok"
+        ? "Riwayat MT5 · 30 hari terakhir · maksimal 100 deal penutupan per pair"
+        : "Riwayat penutupan menunggu data dari EA MT5.";
     const rows = document.createElement("dl");
-    rows.className = "report-grid";
+    rows.className = "report-grid sniper-order-rows";
+    const ticketKey = row => row.kind + ":" + row.ticket;
+    const money = value => priceFormat.format(value) + " " + account.currency;
+    const outcomeLabels = {
+        DEAL_REASON_TP: "Kena TP", DEAL_REASON_SL: "Kena SL", DEAL_REASON_SO: "Stop Out",
+        DEAL_REASON_CLIENT: "Manual · desktop", DEAL_REASON_MOBILE: "Manual · HP",
+        DEAL_REASON_WEB: "Manual · web", DEAL_REASON_EXPERT: "Ditutup EA", REVERSAL: "Pembalikan posisi",
+    };
     function renderRows() {
         rows.replaceChildren();
-        const visible = live.orders.filter(row =>
-            (filter.value === "all" || filter.value === row.kind) && (!pair.value || pair.value === row.pair));
+        const hidden = hiddenSniperTickets.get(pairCode);
+        clear.disabled = !pairOrders.some(row => !hidden?.has(ticketKey(row)));
+        restore.hidden = !pairOrders.some(row => hidden?.has(ticketKey(row)));
+        const visible = pairOrders.filter(row =>
+            (filter.value === "all" || filter.value === row.kind || filter.value === row.outcome) &&
+            !hidden?.has(ticketKey(row)));
+        section.querySelector(".sniper-order-count").textContent = String(visible.length);
         for (const row of visible) {
             const side = row.side.replace(/^(POSITION|ORDER)_TYPE_/, "").replaceAll("_", " ");
-            const profit = row.kind === "position" ? " · P/L " + row.profit + " " + live.currency : " · Pending";
-            addReportItem(rows, row.pair + " " + side + " · #" + row.ticket,
-                          row.lots + " lot @ " + row.price + " · SL " + row.sl + " · TP " + row.tp + profit);
+            const closed = row.kind === "closed";
+            const pending = row.kind === "pending";
+            const status = closed ? outcomeLabels[row.outcome] || "Ditutup" : pending ? "Pending" : "Terbuka";
+            const lots = Number.isFinite(Number(row.lots)) ? Number(row.lots).toLocaleString("id-ID", {maximumFractionDigits: 8}) : row.lots;
+            const levels = lots + " lot · Entry " + (row.price || "—") +
+                " · SL" + (closed ? " awal " : " ") + (row.sl || "—") +
+                " · TP" + (closed ? " awal " : " ") + (row.tp || "—");
+            const risk = Number.isFinite(row.entry_risk) ? money(row.entry_risk) : "Belum tersedia";
+            const details = [levels, (pending ? "Risiko rencana (est.) " : "Risiko awal ke SL (est.) ") + risk];
+            if (closed) {
+                details.push("Exit " + (row.exit_price || "—") + " · P/L deal keluar " + money(Number(row.profit)));
+            } else if (!pending) {
+                details.push("P/L berjalan " + money(Number(row.profit)));
+            }
+            if (!pending) {
+                const pct = Number.isFinite(row.risk_pct)
+                    ? priceFormat.format(row.risk_pct) + "% ekuitas saat entry" : "Belum tercatat";
+                const planned = Number.isFinite(row.planned_risk) ? " · " + money(row.planned_risk) : "";
+                details.push("Risiko rencana EA " + pct + planned, "Alasan entry · " + (row.evidence || "Belum tercatat"));
+            }
+            if (row.opened || row.closed) {
+                const times = [row.opened && "Buka " + row.opened, row.closed && "Tutup " + row.closed].filter(Boolean);
+                details.push(times.join(" · ") + " (waktu broker)");
+            }
+            if (closed && row.position && row.position !== "0") details.push("Posisi #" + row.position);
+            addReportItem(rows, status + " · " + side + " · #" + row.ticket, details.join("\n"));
         }
-        if (!visible.length) addReportItem(rows, "Daftar order", "Tidak ada hasil untuk filter ini");
+        if (!visible.length) addReportItem(rows, "Daftar order", restore.hidden
+            ? "Tidak ada hasil untuk filter ini" : "Sebagian atau semua tiket pair ini disembunyikan");
     }
     filter.addEventListener("change", () => { sniperOrderFilter = filter.value; renderRows(); });
-    pair.addEventListener("change", () => { sniperPairFilter = pair.value; renderRows(); });
-    filters.append(filter, pair);
-    section.append(filters, rows);
+    clear.addEventListener("click", () => {
+        hiddenSniperTickets.set(pairCode, new Set(pairOrders.map(ticketKey)));
+        renderRows();
+        restore.focus();
+    });
+    restore.addEventListener("click", () => {
+        hiddenSniperTickets.delete(pairCode);
+        renderRows();
+        clear.focus();
+    });
+    filters.append(filter, clear, restore);
+    section.append(filters, history, rows);
     body.append(section);
     renderRows();
+}
+
+function renderZoneReactionWorkspace(body, symbol) {
+    const snapshot = sniperWorkspace?.zone_reaction?.[symbol.replace("/", "")];
+    if (!snapshot?.available) {
+        body.append(sniperDecisionCard("Zone Reaction · " + symbol, [
+            ["Status feed", "Menunggu snapshot segar dari EA Zone Reaction untuk " + symbol],
+        ], "Menunggu data", "wait"));
+        return;
+    }
+    const candidate = snapshot.state === "candidate";
+    body.append(sniperDecisionCard("Zone Reaction · " + symbol, [
+        ["Status", snapshot.status],
+        ["Arah", snapshot.side || "Belum ada zona"],
+        ["Zona M15", snapshot.band || "Belum tersedia"],
+        ["Batas batal", snapshot.invalidation || "Menunggu zona M15"],
+        ["Candle M1 tertutup · waktu broker", snapshot.checked_at || "Belum tersedia"],
+    ], candidate ? "Kandidat riset" : "Menunggu", candidate ? "pass" : "wait"));
+    body.append(sniperDecisionCard("Kandidat terakhir", snapshot.last_time ? [
+        ["Arah", snapshot.last_side], ["Waktu broker", snapshot.last_time], ["Zona M15", snapshot.last_band],
+        ["Close pemicu M1", snapshot.last_close], ["Batas risiko struktur", snapshot.last_reference],
+    ] : [["Status", "Belum ada kandidat pada sesi EA ini"]]));
+}
+
+function renderEntryWorkspace(body, symbol) {
+    const tabs = document.createElement("div");
+    tabs.className = "entry-report-tabs";
+    tabs.setAttribute("role", "group");
+    tabs.setAttribute("aria-label", "Tampilan pemeriksaan setup");
+    const content = document.createElement("div");
+    const buttons = [];
+    function renderView() {
+        for (const button of buttons) {
+            button.setAttribute("aria-pressed", String(button.dataset.entryView === activeEntryView));
+        }
+        content.replaceChildren();
+        if (activeEntryView === "reaction") renderZoneReactionWorkspace(content, symbol);
+        else renderSniperWorkspace(content, symbol);
+    }
+    for (const [key, label] of [["sniper", "Sniper Scalper"], ["reaction", "Zone Reaction"]]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.dataset.entryView = key;
+        button.addEventListener("click", () => {
+            activeEntryView = key;
+            renderView();
+        });
+        tabs.append(button);
+        buttons.push(button);
+    }
+    body.append(tabs, content);
+    renderView();
 }
 
 let readingSniperWorkspace = false;
@@ -655,10 +815,48 @@ async function refreshSniperWorkspace() {
         sniperWorkspace = null;
     } finally {
         readingSniperWorkspace = false;
-        if (activeOfficeRole === "entry" && !document.activeElement?.closest(".sniper-filters")) {
+        if (activeOfficeRole === "entry" && !document.activeElement?.closest(".sniper-filters select")) {
             refreshOpenOfficeReport();
         }
     }
+}
+
+function renderZoneReport(body, symbol, value, error) {
+    const status = zoneReviewStatus(value, error);
+    const review = value?.review;
+    const zone = review?.entry_zone;
+    const last = value?.closed_price;
+    const validRange = Number.isFinite(zone?.lower) && Number.isFinite(zone?.upper);
+    const relation = validRange && Number.isFinite(last)
+        ? last < zone.lower ? price(zone.lower - last) + " USD di bawah zona"
+            : last > zone.upper ? price(last - zone.upper) + " USD di atas zona" : "Di dalam zona"
+        : "Belum bisa dibandingkan";
+    const invalidation = review?.invalidation;
+    const invalidationText = Number.isFinite(invalidation?.price)
+        ? (invalidation.type === "close_below" ? "Close di bawah " :
+            invalidation.type === "close_above" ? "Close di atas " : "") + price(invalidation.price)
+        : "Belum ditetapkan";
+    const direction = review?.direction === "UP" ? "Naik" : review?.direction === "DOWN" ? "Turun" : "Belum ditentukan";
+    const confirmed = status.state === "candidate" && review?.setup && review?.trigger;
+    body.append(sniperDecisionCard("Zona pantau · " + symbol, [
+        ["Zona M5", validRange ? price(zone.lower) + " – " + price(zone.upper) + " USD" : "Belum ada zona terpilih"],
+        ["Jenis dan arah", [zone?.type?.replaceAll("_", " "), direction].filter(Boolean).join(" · ")],
+        ["Close terakhir", Number.isFinite(last) ? price(last) + " USD" : "Belum tersedia"],
+        ["Posisi terhadap zona", relation],
+        ["Level batal", invalidationText],
+    ], status.label, status.tone));
+    body.append(sniperDecisionCard("Konfirmasi dan alasan", [
+        ["Alasan", value?.reason_labels?.join(" ") || (error ? "Feed terbaru belum bisa dibaca." : "Menunggu analisis.")],
+        ["Setup M5", evidence(review?.setup, "Belum terkonfirmasi")],
+        ["Pemicu M1", evidence(review?.trigger, "Belum terkonfirmasi")],
+        ["Timeframe searah", review?.confluence ? framesLabel(review.confluence.aligned_timeframes) : "Belum dinilai"],
+        ["Timeframe konflik", review?.confluence ? framesLabel(review.confluence.conflicting_timeframes) : "Belum dinilai"],
+        ["R:R proyeksi sebelum biaya", confirmed && Number.isFinite(review.quality?.worst_edge_rr_before_costs)
+            ? price(review.quality.worst_edge_rr_before_costs) : "Belum dinilai"],
+        ["Berlaku hingga", review?.expires_utc ? timeLabel(review.expires_utc, true) + " WITA" : "Belum ditetapkan"],
+        ["Sumber dan waktu", (symbol === "XAU/USD" ? "MT5 broker" : "Kraken spot") +
+            (value?.asof_utc ? " · " + timeLabel(value.asof_utc, true) + " WITA" : "")],
+    ]));
 }
 
 function renderOfficeReport(role) {
@@ -666,9 +864,6 @@ function renderOfficeReport(role) {
     const symbol = byId("office-question-symbol").value;
     const xau = symbol === "XAU/USD";
     const zoneSnapshot = xau ? xauSnapshot : snapshot;
-    const zoneReview = zoneSnapshot?.review;
-    const zoneSource = xau ? "MT5 broker" : "Kraken spot";
-    const zoneFeedStatus = xau ? "xau-analysis-status" : "feed-status";
     const marketReport = role === "data" || role === "xau";
     byId("office-report-role").textContent = config.name.toLocaleUpperCase("id-ID");
     byId("office-report-title").textContent = role === "data" ? "Data " + symbol : config.title;
@@ -678,7 +873,11 @@ function renderOfficeReport(role) {
     if (role === "entry") {
         byId("office-report-title").textContent = "Pemeriksaan Setup · " + symbol;
         byId("office-report-subtitle").textContent = "Detail EA instrumen terpilih dan ringkasan akun MT5.";
-        renderSniperWorkspace(body, symbol);
+        renderEntryWorkspace(body, symbol);
+        return;
+    }
+    if (role === "zone") {
+        renderZoneReport(body, symbol, zoneSnapshot, !byId(xau ? "xau-analysis-error" : "market-error").hidden);
         return;
     }
     const summary = document.createElement("p");
@@ -687,17 +886,6 @@ function renderOfficeReport(role) {
         summary.textContent = "Review XAU/USD · " + reportValue("xau-decision") + ". " + reportValue("xau-reason");
     } else if (role === "data") {
         summary.textContent = "Harga " + symbol + " terakhir " + reportValue(xau ? "xau-price" : "price") + "; status feed " + reportValue(xau ? "xau-analysis-status" : "feed-status") + ". Data waktu candle dan kutipan MT5 di bawah berasal dari panel riset yang terpisah.";
-    } else if (role === "zone") {
-        const reason = zoneSnapshot?.reason_labels?.join(" ");
-        if (!zoneSnapshot) {
-            const failed = !byId(xau ? "xau-analysis-error" : "market-error").hidden;
-            summary.textContent = failed ? "Feed " + zoneSource + " belum bisa dibaca. Analisis zona menunggu data terbaru."
-                : "Menunggu data " + zoneSource + " untuk menilai zona.";
-        } else {
-            const status = zoneReview?.entry_zone ? "Zona M5 terpilih" : "Zona M5 belum dipilih";
-            summary.textContent = status + (zoneReview?.decision ? " · " + zoneReview.decision : "") +
-                (reason ? ". " + reason : ".");
-        }
     } else if (role === "entry") {
         summary.textContent = "Review " + symbol + " saat ini " + reportValue(xau ? "xau-decision" : "decision") + ". Pemeriksa menunggu bukti setup dan pemicu yang sudah tertutup; keputusan ini tidak mengirim order.";
     } else {
@@ -749,21 +937,7 @@ function renderOfficeReport(role) {
         ["Candle terakhir M1", byId("frames")?.querySelectorAll("dd")[3]?.textContent || "—"],
         ["BTCUSD Bid / Ask broker", reportValue("scalp-bid") + " / " + reportValue("scalp-ask")],
         ["Spread broker", reportValue("scalp-spread")], ["Kutipan MT5 diperbarui", reportValue("scalp-quote-time")],
-    ]) : role === "zone" ? [
-        ["Instrumen", symbol], ["Feed analisis zona", zoneSource + " · " + reportValue(zoneFeedStatus)],
-        ...(["UP", "DOWN"].includes(zoneReview?.direction)
-            ? [["Arah setup", zoneReview.direction === "UP" ? "Naik" : "Turun"]] : []),
-        ...(zoneReview?.entry_zone ? [
-            ["Zona M5", reportValue(xau ? "xau-zone" : "zone-range")],
-            ["Jenis zona", reportValue(xau ? "xau-zone-type" : "zone-type")],
-            ["Level batal", reportValue(xau ? "xau-invalidation" : "invalidation", "Belum ditetapkan")],
-            ...(zoneReview.confluence ? [
-                ["Timeframe searah", framesLabel(zoneReview.confluence.aligned_timeframes)],
-                ["Timeframe konflik", framesLabel(zoneReview.confluence.conflicting_timeframes)],
-            ] : []),
-            ["R:R proyeksi", reportValue(xau ? "xau-rr" : "rr", "Belum dihitung · belum ada setup valid")],
-        ] : []),
-    ] : role === "entry" ? [
+    ]) : role === "entry" ? [
         ["Instrumen", symbol], ["Keputusan review", reportValue(xau ? "xau-decision" : "decision")],
         ["Alasan keputusan", reportValue(xau ? "xau-reason" : "reason")],
         ["Setup M5", reportValue(xau ? "xau-setup" : "setup")], ["Pemicu M1", reportValue(xau ? "xau-trigger" : "trigger")],
@@ -785,26 +959,13 @@ function renderOfficeReport(role) {
     if (role === "entry" || role === "qwen") {
         appendProactiveReview(body, role === "entry" ? [symbol] : ["BTC/USD", "XAU/USD"]);
     }
-    if (role === "zone" && !xau) {
-        const section = document.createElement("section");
-        section.className = "report-section";
-        const heading = document.createElement("h3");
-        heading.textContent = "Konteks scalping BTCUSD · MT5";
-        const scalpGrid = document.createElement("dl");
-        scalpGrid.className = "report-grid";
-        addReportItem(scalpGrid, "Bias H1", reportValue("scalp-h1"));
-        addReportItem(scalpGrid, "Arah M15", reportValue("scalp-m15"));
-        addReportItem(scalpGrid, "Setup M5", reportValue("scalp-m5"));
-        addReportItem(scalpGrid, "Alasan status", reportValue("scalp-reason"));
-        section.append(heading, scalpGrid);
-        body.append(section);
-    }
+
 }
 
-function openOfficeReport(role) {
+function openOfficeReport(role, pair = role === "xau" ? "XAU/USD" : "BTC/USD") {
     activeOfficeRole = role;
     const instrument = byId("office-question-symbol");
-    instrument.value = role === "xau" ? "XAU/USD" : "BTC/USD";
+    instrument.value = pair;
     instrument.disabled = role === "xau";
     if (officePairRoles.has(role)) byId("office-report-pair").append(instrument);
     else byId("office-question").before(instrument);
@@ -886,6 +1047,9 @@ document.querySelectorAll("[data-office-question]").forEach(button => {
 });
 document.querySelectorAll(".desk[data-role]").forEach(desk => {
     desk.addEventListener("click", () => openOfficeReport(desk.dataset.role));
+});
+document.querySelectorAll("[data-zone-pair]").forEach(button => {
+    button.addEventListener("click", () => openOfficeReport("zone", button.dataset.zonePair));
 });
 byId("office-report-close").addEventListener("click", closeOfficeReport);
 byId("office-question-symbol").addEventListener("change", () => {
